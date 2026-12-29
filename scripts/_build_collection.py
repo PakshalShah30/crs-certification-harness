@@ -1,19 +1,12 @@
 """
-One-off generator for collection/crs-certification.postman_collection.json.
+Builds the Postman collection and its local environment.
 
-This script is NOT part of the certification runtime path — it exists only
-so the (fairly large) Postman collection JSON can be built programmatically
-instead of hand-typed, which keeps the pm.test(...) scripts consistent and
-free of JSON syntax errors. Run it once with:
+The collection is generated so its test scripts stay consistent. Change this
+file and run it again; don't edit the JSON by hand:
 
     python3 scripts/_build_collection.py
-
-It is safe to delete after the collection file is generated and reviewed;
-it is kept in the repo for transparency/reproducibility of how the
-collection was authored.
 """
 import json
-import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,7 +64,7 @@ setup_folder = {
             "Reset mock state",
             "POST",
             "/_test/reset",
-            js:=[
+            [
                 "pm.test('Status code is 200', function () {",
                 "    pm.response.to.have.status(200);",
                 "});",
@@ -146,9 +139,9 @@ properties_folder = {
                 "    });",
                 "});",
                 "",
-                "pm.test('Store first property_id for downstream requests', function () {",
-                "    const json = pm.response.json();",
-                "    pm.collectionVariables.set('propertyId', json.properties[0].property_id);",
+                "pm.test('The property used for test bookings is listed', function () {",
+                "    const ids = pm.response.json().properties.map(p => p.property_id);",
+                "    pm.expect(ids).to.include(pm.variables.get('propertyId'));",
                 "});",
             ],
         )
@@ -186,14 +179,9 @@ rates_folder = {
                 "    });",
                 "});",
                 "",
-                "pm.test('Store a known rate_id/property_id pair for downstream requests', function () {",
-                "    const json = pm.response.json();",
-                "    const rate = json.rates.find(r => r.rate_id === 'RATE-STD-001');",
-                "    pm.expect(rate, 'expected seed rate RATE-STD-001 to exist').to.not.be.undefined;",
-                "    pm.collectionVariables.set('rateId', rate.rate_id);",
-                "    pm.collectionVariables.set('ratePropertyId', rate.property_id);",
-                "    pm.collectionVariables.set('rateRoomType', rate.room_type);",
-                "    pm.collectionVariables.set('rateNightly', rate.nightly_rate);",
+                "pm.test('The rate used for test bookings is listed', function () {",
+                "    const ids = pm.response.json().rates.map(r => r.rate_id);",
+                "    pm.expect(ids).to.include(pm.variables.get('rateId'));",
                 "});",
             ],
         ),
@@ -206,7 +194,7 @@ rates_folder = {
                 "    pm.response.to.have.status(404);",
                 "});",
             ],
-            query={"property_id": "HTL-DOES-NOT-EXIST"},
+            query={"property_id": "{{unknownPropertyId}}"},
         ),
     ],
 }
@@ -229,9 +217,9 @@ availability_folder = {
                 "",
                 "pm.test('Echoes back requested property_id and dates', function () {",
                 "    const json = pm.response.json();",
-                "    pm.expect(json.property_id).to.eql(pm.collectionVariables.get('propertyId') || 'HTL-001');",
-                "    pm.expect(json.checkin).to.eql('2026-11-01');",
-                "    pm.expect(json.checkout).to.eql('2026-11-05');",
+                "    pm.expect(json.property_id).to.eql(pm.variables.get('propertyId'));",
+                "    pm.expect(json.checkin).to.eql(pm.variables.get('checkin'));",
+                "    pm.expect(json.checkout).to.eql(pm.variables.get('checkout'));",
                 "});",
                 "",
                 "pm.test('Response has an array of rooms and a boolean available flag', function () {",
@@ -240,7 +228,7 @@ availability_folder = {
                 "    pm.expect(json.rooms).to.be.an('array');",
                 "});",
             ],
-            query={"property_id": "HTL-001", "checkin": "2026-11-01", "checkout": "2026-11-05"},
+            query={"property_id": "{{propertyId}}", "checkin": "{{checkin}}", "checkout": "{{checkout}}"},
         ),
         request_item(
             "GET /availability - checkout before checkin is rejected",
@@ -251,9 +239,7 @@ availability_folder = {
                 "    pm.expect(pm.response.code).to.be.within(400, 499);",
                 "});",
             ],
-            query={"property_id": "HTL-001", "checkin": "2026-11-05", "checkout": "2026-11-01"},
-            description="Contrast case: /availability correctly enforces date ordering. "
-            "POST /reservations does not (see quirk test in folder 5).",
+            query={"property_id": "{{propertyId}}", "checkin": "{{checkout}}", "checkout": "{{checkin}}"},
         ),
     ],
 }
@@ -263,38 +249,19 @@ availability_folder = {
 # ---------------------------------------------------------------------------
 
 create_valid_body = {
-    "property_id": "HTL-001",
-    "rate_id": "RATE-STD-001",
-    "room_type": "standard_queen",
-    "checkin": "2026-12-10",
-    "checkout": "2026-12-13",
+    "property_id": "{{propertyId}}",
+    "rate_id": "{{rateId}}",
+    "room_type": "{{roomType}}",
+    "checkin": "{{checkin}}",
+    "checkout": "{{checkout}}",
     "guest_name": "Amara Okafor",
     "guest_email": "amara.okafor@example.com",
     "guests": 2,
 }
+create_bad_dates_body = create_valid_body | {"checkin": "{{checkout}}", "checkout": "{{checkin}}"}
 
-create_bad_dates_body = {
-    "property_id": "HTL-001",
-    "rate_id": "RATE-STD-001",
-    "room_type": "standard_queen",
-    "checkin": "2026-12-20",
-    "checkout": "2026-12-18",
-    "guest_name": "Date Order Test",
-    "guest_email": "date.order@example.com",
-    "guests": 1,
-}
-
-LONG_NAME = "Alexandra Christodoulopoulou-Featherstonehaugh the Third of Constantinople"  # 74 chars, > 50
-create_long_name_body = {
-    "property_id": "HTL-002",
-    "rate_id": "RATE-STE-002",
-    "room_type": "suite",
-    "checkin": "2026-12-01",
-    "checkout": "2026-12-03",
-    "guest_name": LONG_NAME,
-    "guest_email": "long.name@example.com",
-    "guests": 1,
-}
+LONG_NAME = "Alexandra Christodoulopoulou-Featherstonehaugh the Third of Constantinople"
+create_long_name_body = create_valid_body | {"guest_name": LONG_NAME}
 
 reservations_folder = {
     "name": "5 - Reservations",
@@ -335,10 +302,10 @@ reservations_folder = {
                 "pm.test('Store reservation_id and submitted values for round-trip check', function () {",
                 "    const json = pm.response.json();",
                 "    pm.collectionVariables.set('createdReservationId', json.reservation_id);",
-                "    pm.collectionVariables.set('submittedGuestName', pm.request.body ? JSON.parse(pm.request.body.raw).guest_name : '');",
-                "    pm.collectionVariables.set('submittedCheckin', JSON.parse(pm.request.body.raw).checkin);",
-                "    pm.collectionVariables.set('submittedCheckout', JSON.parse(pm.request.body.raw).checkout);",
-                "    pm.collectionVariables.set('submittedGuestEmail', JSON.parse(pm.request.body.raw).guest_email);",
+                "    pm.collectionVariables.set('submittedGuestName', pm.request.body ? JSON.parse(pm.variables.replaceIn(pm.request.body.raw)).guest_name : '');",
+                "    pm.collectionVariables.set('submittedCheckin', JSON.parse(pm.variables.replaceIn(pm.request.body.raw)).checkin);",
+                "    pm.collectionVariables.set('submittedCheckout', JSON.parse(pm.variables.replaceIn(pm.request.body.raw)).checkout);",
+                "    pm.collectionVariables.set('submittedGuestEmail', JSON.parse(pm.variables.replaceIn(pm.request.body.raw)).guest_email);",
                 "});",
             ],
             body=create_valid_body,
@@ -366,44 +333,38 @@ reservations_folder = {
                 "});",
             ],
             description="Verifies that what was submitted on create is exactly what a subsequent GET returns "
-            "(round-trip integrity). This request uses a well-formed guest_name so it should PASS -- "
-            "contrast with the long-guest-name quirk test below.",
+            "(round-trip integrity).",
         ),
         request_item(
-            "POST /reservations - QUIRK: checkout before checkin should be rejected",
+            "POST /reservations - checkout before checkin should be rejected",
             "POST",
             "/reservations",
             [
-                "pm.test('QUIRK CHECK: server rejects checkout <= checkin with a 4xx status', function () {",
-                "    pm.expect(pm.response.code, 'Expected a 4xx validation error for checkout before checkin, ' +",
-                "        'but the server accepted the booking. This is CRS-QUIRK-1 (see README).').to.be.within(400, 499);",
+                "pm.test('A stay that ends before it starts is refused', function () {",
+                "    pm.expect(pm.response.code, 'status code').to.be.within(400, 499);",
                 "});",
             ],
             body=create_bad_dates_body,
-            description="CRS-QUIRK-1: the mock API accepts a reservation whose checkout date is BEFORE its "
-            "checkin date. A certified CRS must reject this with a 4xx. This test is expected to FAIL "
-            "against the bundled mock -- that failure is the harness doing its job.",
+            description="A booking that ends before it starts must be refused with a 4xx.",
         ),
         request_item(
-            "POST /reservations - QUIRK: guest_name over 50 chars must round-trip exactly",
+            "POST /reservations - long guest_name is kept whole or rejected",
             "POST",
             "/reservations",
             [
-                "pm.test('Request accepted (201)', function () {",
-                "    pm.response.to.have.status(201);",
-                "});",
-                "",
-                "pm.test('QUIRK CHECK: guest_name is stored/returned without silent truncation', function () {",
-                "    const json = pm.response.json();",
-                "    const submitted = JSON.parse(pm.request.body.raw).guest_name;",
-                "    pm.expect(json.guest_name, 'Expected guest_name to round-trip exactly (length ' + submitted.length +",
-                "        '), but the server truncated it to length ' + json.guest_name.length +",
-                "        '. This is CRS-QUIRK-3 (see README).').to.eql(submitted);",
+                "pm.test('guest_name is stored whole, or the request is refused with a 4xx', function () {",
+                "    if (pm.response.code !== 201) {",
+                "        pm.expect(pm.response.code).to.be.within(400, 499);",
+                "        return;",
+                "    }",
+                "    const submitted = JSON.parse(pm.variables.replaceIn(pm.request.body.raw)).guest_name;",
+                "    const saved = pm.response.json().guest_name;",
+                "    pm.expect(saved.length, 'characters saved').to.eql(submitted.length);",
+                "    pm.expect(saved).to.eql(submitted);",
                 "});",
             ],
             body=create_long_name_body,
-            description="CRS-QUIRK-3: guest names longer than 50 characters are silently truncated instead of "
-            "being rejected or preserved. This test is expected to FAIL against the bundled mock.",
+            description="The contract allows 50 characters. Refusing a longer name is fine. Quietly shortening it is not.",
         ),
         request_item(
             "PUT /reservations/{id} - valid update",
@@ -428,19 +389,16 @@ reservations_folder = {
             body={"guest_name": "Amara Okafor-Whitfield"},
         ),
         request_item(
-            "PUT /reservations/{id} - QUIRK: unknown id should return 404",
+            "PUT /reservations/{id} - unknown id should return 404",
             "PUT",
-            "/reservations/RES-DOES-NOT-EXIST",
+            "/reservations/{{unknownReservationId}}",
             [
-                "pm.test('QUIRK CHECK: unknown reservation returns 404, not 200-with-error-body', function () {",
-                "    pm.expect(pm.response.code, 'Expected 404 for an update to a nonexistent reservation, but got ' +",
-                "        pm.response.code + '. This is CRS-QUIRK-2 (see README): the server returns HTTP 200 ' +",
-                "        'with an {\"error\": ...} body instead of a proper 404.').to.eql(404);",
+                "pm.test('Status code is 404', function () {",
+                "    pm.expect(pm.response.code, 'status code').to.eql(404);",
                 "});",
             ],
             body={"guest_name": "Nobody"},
-            description="CRS-QUIRK-2: updating a reservation that does not exist returns HTTP 200 with an "
-            "error payload instead of HTTP 404. This test is expected to FAIL against the bundled mock.",
+            description="A 200 with an error in the body is easy for callers to miss.",
         ),
         request_item(
             "DELETE /reservations/{id} - cancel valid reservation",
@@ -459,11 +417,11 @@ reservations_folder = {
             ],
         ),
         request_item(
-            "DELETE /reservations/{id} - unknown id correctly returns 404",
+            "DELETE /reservations/{id} - unknown id returns 404",
             "DELETE",
-            "/reservations/RES-DOES-NOT-EXIST",
+            "/reservations/{{unknownReservationId}}",
             [
-                "pm.test('Status code is 404 (contrast: DELETE handles unknown ids correctly, unlike PUT)', function () {",
+                "pm.test('Status code is 404', function () {",
                 "    pm.response.to.have.status(404);",
                 "});",
             ],
@@ -473,13 +431,12 @@ reservations_folder = {
 
 collection = {
     "info": {
-        "_postman_id": str(uuid.uuid4()),
+        "_postman_id": "7f0a4c1e-6f0b-4e0e-9a55-3f6c2f0f7c11",
         "name": "CRS Certification",
-        "description": "Automated partner-certification suite for the Mock CRS API. "
-        "Run against a live instance of mock_crs (see ../mock_crs) with the "
-        "'CRS Local' environment. Three tests are EXPECTED to fail against the "
-        "bundled mock -- they exist to prove the harness catches real defects "
-        "(see README.md 'Deliberate API quirks').",
+        "description": "Booking-flow checks for a CRS API. Import it with the 'CRS Local' "
+        "environment and run it from Postman, or let the harness run it with Newman. "
+        "To use it by hand against another system, change the environment values and set "
+        "authHeader and authValue, for example Authorization and Bearer <token>.",
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     },
     "variable": [
@@ -488,11 +445,23 @@ collection = {
         {"key": "submittedCheckin", "value": ""},
         {"key": "submittedCheckout", "value": ""},
         {"key": "submittedGuestEmail", "value": ""},
-        {"key": "propertyId", "value": ""},
-        {"key": "rateId", "value": ""},
-        {"key": "ratePropertyId", "value": ""},
-        {"key": "rateRoomType", "value": ""},
-        {"key": "rateNightly", "value": ""},
+    ],
+    "event": [
+        {
+            "listen": "prerequest",
+            "script": {
+                "type": "text/javascript",
+                "exec": [
+                    "// Dates default to about two months from now, so they are never in the past.",
+                    "const day = n => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);",
+                    "if (!pm.variables.get('checkin')) pm.collectionVariables.set('checkin', day(60));",
+                    "if (!pm.variables.get('checkout')) pm.collectionVariables.set('checkout', day(63));",
+                    "if (pm.variables.get('authHeader')) {",
+                    "    pm.request.headers.upsert({ key: pm.variables.get('authHeader'), value: pm.variables.get('authValue') });",
+                    "}",
+                ],
+            },
+        }
     ],
     "item": [
         setup_folder,
@@ -504,5 +473,25 @@ collection = {
     ],
 }
 
-OUT.write_text(json.dumps(collection, indent=2) + "\n")
-print(f"Wrote {OUT}")
+environment = {
+    "id": "f4a1a4b8-5d0b-4f6e-8f5e-0f6d1c1a2b3c",
+    "name": "CRS Local",
+    "values": [
+        {"key": key, "value": value, "type": "secret" if key == "authValue" else "default", "enabled": True}
+        for key, value in {
+            "baseUrl": "http://localhost:8000",
+            "propertyId": "HTL-001",
+            "rateId": "RATE-STD-001",
+            "roomType": "standard_queen",
+            "unknownPropertyId": "HTL-DOES-NOT-EXIST",
+            "unknownReservationId": "RES-DOES-NOT-EXIST",
+            "authHeader": "",
+            "authValue": "",
+        }.items()
+    ],
+    "_postman_variable_scope": "environment",
+}
+
+for path, content in {OUT: collection, OUT.with_name("local.postman_environment.json"): environment}.items():
+    path.write_text(json.dumps(content, indent=2) + "\n")
+    print(f"Wrote {path.relative_to(ROOT)}")

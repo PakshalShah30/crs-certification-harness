@@ -1,9 +1,15 @@
-# Mock CRS API
+# The harness
+requests==2.32.3
+PyYAML==6.0.5
+openapi-schema-validator==0.9.0
+openapi-spec-validator==0.9.0
+rfc3339-validator==0.1.4
+
+# The bundled API
 fastapi==0.115.6
 uvicorn==0.34.0
 pydantic==2.10.4
 email-validator==2.2.0
 
-# Python fallback test/runner path
-requests==2.32.3
+# Tests
 pytest==8.3.4

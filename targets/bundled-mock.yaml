@@ -1,0 +1,73 @@
+# The API that ships with this repo. The harness starts it, so it needs no setup.
+name: Bundled mock CRS
+
+mock:
+  defects: all        # all, none, or a list such as "1,4,9"
+  rate_limit: 60      # requests per partner per second
+  flaky_every: 0      # 5 makes every 5th GET fail with a 503, to exercise retries
+
+allow_writes: true
+allow_load: true
+max_requests_per_second: 50
+
+auth:
+  type: oauth2
+  token_url: /oauth/token
+  client_id_env: CRS_DEMO_CLIENT_ID
+  client_secret_env: CRS_DEMO_CLIENT_SECRET
+second_partner:
+  type: oauth2
+  token_url: /oauth/token
+  client_id_env: CRS_OTHER_CLIENT_ID
+  client_secret_env: CRS_OTHER_CLIENT_SECRET
+
+data:
+  property_id: HTL-001
+  rate_id: RATE-STD-001
+  room_type: standard_queen
+last_room:
+  property_id: HTL-004
+  rate_id: RATE-GDN-004
+  room_type: garden_suite
+  units: 1
+rate_limit:
+  burst: 150
+
+# Every check each planted defect is expected to fail. `--expect-defects` turns
+# this list into a test of the harness itself.
+known_defects:
+  CRS-DEFECT-1:
+    title: Bookings that end before they start are accepted
+    checks: [booking-flow.post-reservations-checkout-before-checkin-should-be-rejected]
+  CRS-DEFECT-2:
+    title: Updating an unknown booking returns 200 instead of 404
+    checks:
+      - booking-flow.put-reservations-id-unknown-id-should-return-404
+      - contract.put-reservations-reservation-id-responses-match-the-contract
+  CRS-DEFECT-3:
+    title: Long guest names are silently cut short
+    checks:
+      - booking-flow.post-reservations-long-guest-name-is-kept-whole-or-rejected
+      - data.invalid-guest-name-is-rejected
+  CRS-DEFECT-4:
+    title: The last room can be sold more than once
+    checks: [concurrency.the-last-room-can-t-be-sold-twice]
+  CRS-DEFECT-5:
+    title: Every booking comes back in US dollars
+    checks: [data.every-rate-books-in-its-own-currency]
+  CRS-DEFECT-6:
+    title: Expired access tokens still work
+    checks: [security.an-expired-token-is-refused]
+  CRS-DEFECT-7:
+    title: Rate-limited answers don't say when to try again
+    checks:
+      - security.too-many-requests-are-slowed-down-politely
+      - contract.get-properties-responses-match-the-contract
+  CRS-DEFECT-8:
+    title: A quote mark in a booking number causes a crash that shows database details
+    checks:
+      - security.hostile-text-is-handled-safely
+      - contract.get-reservations-reservation-id-responses-match-the-contract
+  CRS-DEFECT-9:
+    title: Partners can see and cancel each other's bookings
+    checks: [security.one-partner-can-t-see-another-s-bookings]

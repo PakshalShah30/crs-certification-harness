@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
-# Thin, portable wrapper around scripts/run_certification.py.
+# Shortcut for `python -m harness run`. Extra options are passed along:
 #
-# Usage:
-#   ./run_certification.sh                       # default partner name
-#   ./run_certification.sh --partner "Acme Corp"  # forwarded to the Python runner
+#   ./run_certification.sh
+#   ./run_certification.sh --target targets/my-partner.yaml --label "Release 2.4"
 #
-# Exit code mirrors Newman's: non-zero if any assertion failed. Against the
-# bundled mock CRS this is EXPECTED (3 deliberate quirks are designed to
-# fail) -- see README.md.
+# Exits with 1 if any check fails. Against the bundled API that is expected,
+# because it has nine deliberate defects.
 set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
-
-PYTHON_BIN="${PYTHON_BIN:-python3}"
-
-exec "$PYTHON_BIN" scripts/run_certification.py "$@"
+cd "$(dirname "${BASH_SOURCE[0]}")"
+exec "${PYTHON_BIN:-python3}" -m harness run "$@"
