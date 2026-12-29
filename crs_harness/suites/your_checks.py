@@ -1,21 +1,22 @@
 """Checks written in YAML, for whatever makes your API different."""
 from __future__ import annotations
 
+import hashlib
 import re
-import secrets
-from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
-from urllib.parse import quote
 
 import yaml
 
+from .. import samples
 from ..config import ConfigError
 from ..run import YOURS, Run, Skip
+from . import soap
+from .fill import NotSaved, fill
 
-STEP_KEYS = {"send", "body", "query", "headers", "auth", "expect", "save"}
+STEP_KEYS = {"send", "graphql", "variables", "soap", "form", "files", "body", "query", "headers", "auth", "expect", "save"}
 CHECK_KEYS = {"name", "why", "steps", "clean_up"}
-EXPECT_KEYS = {"status", "body", "has", "missing", "headers", "under_ms"}
-PLACEHOLDER = re.compile(r"\{\{\s*([\w.+-]+)\s*\}\}")
+EXPECT_KEYS = {"errors", "file", "status", "body", "has", "missing", "headers", "under_ms"}
 NOTHING = object()
 
 
@@ -26,7 +27,7 @@ def load_checks(path: str | Path) -> list[dict]:
     except (OSError, yaml.YAMLError) as error:
         raise ConfigError(f"couldn't read {path}: {error}") from None
     checks = raw.get("checks") if isinstance(raw, dict) else None
-    if not isinstance(checks, list) or not checks:
+    if not isinstance(checks, list):
         raise ConfigError(f"{path} needs a list called checks")
     names = set()
     for number, check in enumerate(checks, 1):
@@ -38,8 +39,9 @@ def load_checks(path: str | Path) -> list[dict]:
         names.add(check["name"])
         refuse_unknown(label, check, CHECK_KEYS)
         for step in check["steps"] + (check.get("clean_up") or []):
-            if not isinstance(step, dict) or not re.match(r"^(GET|POST|PUT|PATCH|DELETE) /", str(step.get("send", ""))):
-                raise ConfigError(f'{label}: every step needs something to send, such as "GET /customers"')
+            kinds = [k for k in ("send", "graphql", "soap") if isinstance(step, dict) and step.get(k)]
+            if len(kinds) != 1 or (kinds == ["send"] and not re.match(r"^(GET|POST|PUT|PATCH|DELETE) /", str(step["send"]))):
+                raise ConfigError(f'{label}: every step needs something to send, such as "GET /customers" (or one of graphql, soap)')
             refuse_unknown(label, step, STEP_KEYS)
             refuse_unknown(label, step.get("expect") or {}, EXPECT_KEYS)
             if step.get("auth", "main") not in ("main", "other", "none"):
@@ -64,50 +66,77 @@ def look_up(body, path: str):
     return body
 
 
-def fill(value, saved: dict, in_path: bool = False):
-    """Replace {{name}} with a saved value, {{today+30}} with a date."""
-    if isinstance(value, dict):
-        return {k: fill(v, saved) for k, v in value.items()}
-    if isinstance(value, list):
-        return [fill(v, saved) for v in value]
-    if not isinstance(value, str):
-        return value
-
-    def find(name: str):
-        if day := re.fullmatch(r"today([+-]\d+)?", name):
-            return (date.today() + timedelta(days=int(day[1] or 0))).isoformat()
-        if name == "random":
-            return secrets.token_hex(4)
-        if name not in saved:
-            raise Skip(f"{{{{{name}}}}} was never saved by an earlier step")
-        return saved[name]
-
-    if whole := PLACEHOLDER.fullmatch(value.strip()):
-        return find(whole[1])  # keeps numbers as numbers
-    return PLACEHOLDER.sub(lambda m: quote(str(find(m[1])), safe="") if in_path else str(find(m[1])), value)
-
-
 def status_matches(status: int | None, wanted) -> bool:
     options = wanted if isinstance(wanted, list) else [wanted]
     return status is not None and any(str(o).lower() in (str(status), f"{status // 100}xx") for o in options)
 
 
-def take_step(run: Run, c, step: dict, saved: dict, checking: bool = True) -> None:
-    method, path = step["send"].split(" ", 1)
+def send_step(run: Run, step: dict, saved: dict):
     auth = {"none": None}.get(step.get("auth", "main"), step.get("auth", "main"))
     if auth == "other" and run.client.other is None:
         raise Skip("no second_partner is set for this target")
-    headers = fill(step.get("headers") or {}, saved)
-    r = run.client.send(method, fill(path, saved, in_path=True), json_body=fill(step.get("body"), saved),
-                        params=fill(step.get("query"), saved), auth=auth, headers=headers)  # fmt: skip
+    common = {"auth": auth, "headers": fill(step.get("headers") or {}, saved)}
+    if "graphql" in step:
+        if run.contract.kind != "graphql":
+            raise Skip("this target isn't a GraphQL API")
+        body = {"query": step["graphql"], "variables": fill(step.get("variables") or {}, saved)}
+        return run.client.send("POST", run.contract.endpoint, json_body=body, operation=run.contract.name_in(step["graphql"]), **common)
+    if "soap" in step:
+        op = next((op for op in run.contract.operations if op.name == step["soap"]), None)
+        if run.contract.kind != "soap" or op is None:
+            raise Skip(f"{step['soap']} is not a SOAP operation of this target")
+        return soap.call(run, op, fill(step.get("body") or {}, saved), **common)
+    method, path = step["send"].split(" ", 1)
+    files = None
+    if step.get("files"):
+        paths = {name: run.target.find(str(fill(p, saved))) for name, p in step["files"].items()}
+        if absent := [str(p) for p in paths.values() if not p.is_file()]:
+            raise ConfigError(f"file not found: {absent[0]}")
+        files = [(name, samples.from_disk(p)) for name, p in paths.items()]
+    return run.client.send(method, fill(path, saved, in_path=True), json_body=fill(step.get("body"), saved), form=fill(step.get("form"), saved),
+                           files=files, params=fill(step.get("query"), saved), **common)  # fmt: skip
+
+
+def writes(run: Run, step: dict) -> bool:
+    if "graphql" in step:
+        return re.search(r"\bmutation\b", step["graphql"]) is not None
+    if "soap" in step:
+        return step["soap"] not in run.target.reads
+    return not step["send"].startswith("GET ")
+
+
+def same(found, wanted, is_text: bool) -> bool:
+    """XML holds only text, so 120 there is as good as 120.00."""
+    if found == wanted or not is_text:
+        return found == wanted and type(found) is not type(NOTHING)
+    if isinstance(wanted, bool):
+        return str(found).lower() in (("true", "1") if wanted else ("false", "0"))
+    try:
+        return Decimal(str(found)) == Decimal(str(wanted))
+    except ArithmeticError:
+        return str(found) == str(wanted)
+
+
+def take_step(run: Run, c, step: dict, saved: dict, checking: bool = True) -> None:
+    r = send_step(run, step, saved)
     if not checking:
         return
     expect = fill(step.get("expect") or {}, saved)
-    c.expect(status_matches(r.status, expect.get("status", "2xx")), f"expected {expect.get('status', '2xx')}, but {r.summary}")
-    body = r.json
+    # SOAP reports an error as a 500, and GraphQL may use any status for one.
+    usual = ["2xx", "4xx", "5xx"] if expect.get("errors") else "2xx"
+    c.expect(status_matches(r.status, expect.get("status", usual)), f"expected {expect.get('status', usual)}, but {r.summary}")
+    if "graphql" in step or "soap" in step or "errors" in expect:
+        wanted, got = bool(expect.get("errors", False)), run.contract.refused(r) or bool(isinstance(r.json, dict) and r.json.get("errors"))
+        c.expect(got == wanted, f"expected {'an error' if wanted else 'no errors'}, but got: {r.response_body[:200]}")
+    if "file" in expect:
+        path = run.target.find(expect["file"])
+        if not path.is_file():
+            raise ConfigError(f"file not found: {path}")
+        c.expect(hashlib.sha256(path.read_bytes()).hexdigest() == r.sha256, f"the file that came back is not the same as {path.name}")
+    body, is_text = r.data, r.response_body.lstrip().startswith("<")
     for key, wanted in (expect.get("body") or {}).items():
         found = look_up(body, key)
-        c.expect(found == wanted and type(found) is not type(NOTHING), f"{key} should be {wanted!r}, but it is " + ("missing" if found is NOTHING else repr(found)))
+        c.expect(same(found, wanted, is_text), f"{key} should be {wanted!r}, but it is " + ("missing" if found is NOTHING else repr(found)))
     for key in expect.get("has") or []:
         c.expect(look_up(body, key) is not NOTHING, f"{key} is missing")
     for key in expect.get("missing") or []:
@@ -126,7 +155,7 @@ def take_step(run: Run, c, step: dict, saved: dict, checking: bool = True) -> No
 def run(run: Run) -> None:
     for item in load_checks(run.target.find(run.target.checks)):
         with run.check(YOURS, item["name"], item.get("why", "")) as c:
-            if any(not step["send"].startswith("GET ") for step in item["steps"]):
+            if any(writes(run, step) for step in item["steps"]):
                 run.need_writes()
             saved: dict = {}
             try:
@@ -138,5 +167,5 @@ def run(run: Run) -> None:
                 for step in item.get("clean_up") or []:
                     try:
                         take_step(run, c, step, saved, checking=False)
-                    except Skip:
+                    except (Skip, NotSaved):
                         pass  # nothing was made, so there is nothing to clean up

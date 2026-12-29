@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<xsd:schema targetNamespace="urn:weather:types" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <xsd:simpleType name="Sky"><xsd:restriction base="xsd:string"><xsd:enumeration value="clear"/><xsd:enumeration value="rain"/></xsd:restriction></xsd:simpleType>
+</xsd:schema>

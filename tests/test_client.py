@@ -5,7 +5,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from crs_harness.client import Client, SignInError
+from crs_harness.client import Client
+from crs_harness.signin import SignInError
 from crs_harness.config import Auth, Retry, Target
 
 

@@ -1,3 +1,3 @@
-"""Certifies an API against its OpenAPI contract, with extra checks for hotel booking."""
+"""Tests an API against its contract, and certifies it if nothing fails."""
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

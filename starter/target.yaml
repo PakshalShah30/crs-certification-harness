@@ -7,6 +7,8 @@ name: My API
 base_url: http://localhost:8000
 environment: staging           # the harness refuses to run against production
 spec: openapi.yaml             # a file, or an address such as http://localhost:8000/openapi.json
+                               # GraphQL: schema.graphql, or the word introspection
+                               # SOAP: service.wsdl, or an address ending in ?wsdl
 
 title: API certification report
 prepared_by: ""                # your name, for the certificate
@@ -19,10 +21,21 @@ allow_load: false
 max_requests_per_second: 10
 
 auth:
-  type: none                   # none, api_key, bearer or oauth2
+  type: none                   # or one of these:
 # auth: {type: api_key, header: X-API-Key, key_env: MY_API_KEY}
 # auth: {type: bearer, token_env: MY_API_TOKEN}
 # auth: {type: oauth2, token_url: /oauth/token, client_id_env: MY_CLIENT_ID, client_secret_env: MY_CLIENT_SECRET}
+# auth: {type: basic, username_env: MY_USERNAME, password_env: MY_PASSWORD}
+# auth: {type: wsse, username_env: MY_USERNAME, password_env: MY_PASSWORD}      (SOAP)
+# These two need a person once: crs-harness login --target target.yaml
+# auth: {type: browser, authorize_url: /authorize, token_url: /token, client_id_env: MY_CLIENT_ID, scope: offline_access}
+# auth: {type: device, device_url: /device, token_url: /token, client_id_env: MY_CLIENT_ID, scope: offline_access}
+
+# A second account, to check that it can't see the first one's records
+# second_partner: {type: api_key, header: X-API-Key, key_env: MY_OTHER_KEY}
+# admin_only: [GET /admin/users]   # what that second account must not be able to use
+# shared: [/categories]            # records everyone may see
+# public: [GET /prices]            # needs no sign-in, if your API's file doesn't say so
 
 # Values for parameters in addresses, such as /customers/{customer_id}
 params: {}
@@ -31,9 +44,20 @@ params: {}
 # A valid body for each endpoint that takes one. The harness breaks these on
 # purpose, one field at a time, to see whether the API refuses them.
 examples: {}
-#   POST /customers: {name: Ada Lovelace, email: ada@example.com}
+#   POST /customers: {name: Ada Lovelace, email: "ada-{{random}}@example.com"}
+#   POST /documents: {title: Passport, file: passport.png}   # an upload; without a file, a small sample is used
+#   query book: {id: 1}                                      # GraphQL
+#   GetForecast: {city: Oslo, day: 2027-01-05}               # SOAP
+
+# SOAP only: operations that don't change anything
+# reads: [GetForecast]
 
 # Statuses your API uses but its OpenAPI file doesn't mention
 undocumented_ok: []            # for example [401, 429]
 
 # rate_limit: {burst: 100}     # enough requests at once to go over your limit
+# upload_limit_mb: 10          # the largest file your API should accept
+
+# Results you've decided to live with, and why. They're listed on the certificate.
+# accepted:
+#   Page sizes have a limit: Only our own staff use this

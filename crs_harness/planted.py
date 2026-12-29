@@ -11,7 +11,9 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import yaml
+from lxml import etree
 
+from . import xmltools
 from .config import ConfigError
 
 
@@ -37,11 +39,13 @@ class Planted:
         self._method, self._path = method.upper(), re.compile(f"^{pattern}$")
 
     def matches(self, exchange) -> bool:
+        if exchange.status is None or self.when_status not in (None, exchange.status):
+            return False
+        if exchange.operation:
+            return exchange.operation == self.on
         return (
-            exchange.status is not None
-            and self._method in (exchange.method, "ANY")
+            self._method in (exchange.method, "ANY")
             and bool(self._path.match(exchange.path.split("?")[0]))
-            and self.when_status in (None, exchange.status)
         )
 
     def apply(self, exchange) -> None:
@@ -49,13 +53,18 @@ class Planted:
         if self.status:
             exchange.status = self.status
         body = exchange.json
-        if self.body is not None:
+        if exchange.response_body.lstrip().startswith("<") and self.body is None:
+            exchange.response_body = change_xml(exchange.response_body, self.set, self.remove)
+            body = None
+        elif isinstance(self.body, str):
+            exchange.response_body, body = self.body, None
+        elif self.body is not None:
             body = self.body
         for path, value in self.set.items():
             change(body, path.split("."), value)
         for path in self.remove:
             change(body, path.split("."))
-        if self.body is not None or self.set or self.remove:
+        if body is not None and (self.body is not None or self.set or self.remove):
             exchange.response_body = json.dumps(body, ensure_ascii=False)
         gone = {name.lower() for name in self.remove_headers}
         exchange.response_headers = {k: v for k, v in exchange.response_headers.items() if k.lower() not in gone} | self.headers
@@ -63,6 +72,22 @@ class Planted:
 
 
 REMOVE = object()
+
+
+def change_xml(text: str, values: dict, gone: list) -> str:
+    """In XML, name the element. Every element with that name is changed."""
+    root = xmltools.parse(text)
+    if root is None:
+        return text
+    for element in [e for e in root.iter() if isinstance(e.tag, str)]:
+        name = xmltools.name(element)
+        if name in gone and element.getparent() is not None:
+            element.getparent().remove(element)
+        elif name in values:
+            for inner in list(element):
+                element.remove(inner)
+            element.text = str(values[name])
+    return etree.tostring(root, encoding="unicode")
 
 
 def change(body, path: list[str], value=REMOVE) -> None:
@@ -107,7 +132,7 @@ def load_planted(path: str | Path) -> list[Planted]:
         label = f"failure {number} in {path}"
         if unknown := set(item) - allowed:
             raise ConfigError(f"{label}: unknown setting {', '.join(map(str, sorted(unknown, key=str)))}. Known: {', '.join(sorted(allowed))}")
-        if not item.get("name") or " " not in str(item.get("on", "")):
+        if not item.get("name") or not item.get("on"):
             raise ConfigError(f'{label} needs a name and an endpoint, such as on: "GET /customers/*"')
         found.append(Planted(**item))
         if not set(item) - {"name", "on", "when_status"}:

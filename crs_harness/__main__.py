@@ -5,6 +5,7 @@
     crs-harness run --target target.yaml    certify your own API
     crs-harness run --target target.yaml --plant planted.yaml
                                             see whether your checks notice failures
+    crs-harness login --target target.yaml  sign in, for APIs that need a person
     crs-harness certificate                 redo the certificate after editing its HTML
     crs-harness history                     list past runs
 """
@@ -20,14 +21,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__, certificate, report
-from .client import SignInError
 from .config import ROOT, ConfigError, load_target
 from .contract import Contract, ContractError
+from .graphql_api import GraphQLContract
 from .history import History
 from .mock_server import DEMO, mock_server
 from .planted import load_planted
 from .run import CATEGORIES, CONCURRENCY, CONTRACT, DATA, ENDPOINTS, FUNCTIONAL, SECURITY, YOURS, Run, slug
-from .suites import any_api, booking_flow, concurrency, contract, data, postman, security, your_checks
+from .signin import PERSONAL, Credentials, SignInError
+from .soap_api import SoapContract
+from .suites import any_api, booking_flow, concurrency, contract, data, graphql, postman, security, soap, your_checks
 
 PASSED, FAILED, BAD_SETUP, UNREACHABLE = 0, 1, 2, 3
 STARTER_FILES = {
@@ -50,6 +53,28 @@ def choose_engine(wanted: str, target) -> str:
     return wanted
 
 
+def read_contract(target):
+    """The right kind of contract, going by the target file or else by the spec itself."""
+    source, kind = target.spec_source, target.kind
+    name = str(source).lower().split("?")[0]
+    if not kind:
+        wsdl = name.endswith(".wsdl") or str(source).lower().endswith("?wsdl")
+        kind = "soap" if wsdl else "graphql" if name.endswith((".graphql", ".graphqls", ".gql")) or source == "introspection" else "rest"
+    if kind == "rest":
+        contract = Contract(source, target.undocumented_ok)
+        if target.auth.type != "none" and contract.assume_private(target.public, target.health_path):
+            print("The contract doesn't say what needs signing in, so everything is expected to. List exceptions under public.")
+        return contract
+    headers = {}
+    ours = source == "introspection" or str(source).startswith(target.base_url)
+    if ours and target.auth.type not in ("none", "wsse"):
+        headers = Credentials(target.auth, target.base_url, target.timeout, set()).headers()
+    if kind == "graphql":
+        endpoint = target.endpoint or "/graphql"
+        return GraphQLContract(source, endpoint, address=target.base_url.rstrip("/") + endpoint, headers=headers, timeout=target.timeout, public=target.public)
+    return SoapContract(source, port=target.port, endpoint=target.endpoint, headers=headers, timeout=target.timeout, reads=target.reads, public=target.public)
+
+
 def prepare(args):
     target = load_target(args.target)
     if target.mock:
@@ -66,7 +91,7 @@ def prepare(args):
         raise ConfigError(f"{args.target} can't be used yet:\n  - " + "\n  - ".join(problems))
     if target.checks:
         your_checks.load_checks(target.find(target.checks))
-    spec = Contract(target.spec_source, target.undocumented_ok)
+    spec = read_contract(target)
     if spec.is_crs:
         missing = [name for name in ("property_id", "rate_id", "room_type") if not getattr(target.data, name)]
         if missing:
@@ -82,10 +107,14 @@ def certify(run: Run, areas: set[str]) -> None:
         flow = postman.run if run.engine == "newman" else booking_flow.run
         suites = [(FUNCTIONAL, flow), (DATA, data.run), (CONCURRENCY, concurrency.run)]
     else:
-        suites = [(ENDPOINTS, any_api.run_reading), (DATA, any_api.run_data)]
+        suites = {
+            "rest": [(ENDPOINTS, any_api.run_reading), (DATA, any_api.run_data)],
+            "graphql": [(ENDPOINTS, graphql.run_reading), (DATA, graphql.run_data)],
+            "soap": [(ENDPOINTS, soap.run_calls), (DATA, soap.run_data)],
+        }[run.contract.kind]
     if run.target.checks:
         suites.insert(0, (YOURS, your_checks.run))
-    suites += [(SECURITY, security.run), (CONTRACT, contract.run)]
+    suites += [(SECURITY, {"graphql": graphql.run_security, "soap": soap.run_security}.get(run.contract.kind, security.run)), (CONTRACT, contract.run)]
     for area, suite in suites:
         if area in areas:
             run.log(f"\n{area}")
@@ -103,7 +132,7 @@ def plant(baseline: Run, failure, areas: set[str]) -> None:
     credited with noticing something else.
     """
     print(f"\nPlanting: {failure.name}")
-    run = Run(baseline.target, Contract(baseline.target.spec_source, baseline.target.undocumented_ok), log=lambda *_: None)
+    run = Run(baseline.target, baseline.contract.fresh(), log=lambda *_: None)
     run.client.planted = [failure]
     certify(run, areas)
     was_passing = {c.id for c in baseline.checks if c.status == "pass"}
@@ -148,8 +177,11 @@ def command_run(args) -> int:
     print(f"\n{run.verdict}. {report.headline(run, surprises)}")
     if changes:
         print(f"Since the last run: {len(changes.new)} new, {len(changes.fixed)} fixed, {len(changes.still)} still failing.")
+    for name in sorted(set(target.accepted) - {c.name for c in run.checks}):
+        if run.full:
+            print(f"Under accepted, no check is called: {name}")
     if run.left_behind:
-        print(f"Couldn't cancel these test bookings: {', '.join(run.left_behind)}")
+        print(f"Couldn't remove these test records: {', '.join(run.left_behind)}")
     print(f"Report: {page}")
     if run.planted:
         return PASSED if all(p.caught_by for p in run.planted) else FAILED
@@ -209,19 +241,44 @@ def command_init(args) -> int:
 
 def command_check(args) -> int:
     target, spec = prepare(args)
-    print(f"{target.name}: ready. {len(spec.operations)} endpoints in contract version {spec.version}.")
+    what = {"rest": "endpoints", "graphql": "queries and mutations", "soap": "operations"}[spec.kind]
+    print(f"{target.name}: ready. {len(spec.operations)} {what} in contract version {spec.version}.")
     limits = [
         (not target.allow_writes, "allow_writes is off, so nothing that changes data will run"),
         (not target.allow_load, "allow_load is off, so nothing that sends many requests at once will run"),
         (spec.is_crs and target.last_room is None, "no last_room, so double-booking won't be tested"),
         (target.auth.type == "none", "no sign-in, so most security checks won't run"),
-        (spec.is_crs and target.auth.type != "none" and target.second_partner is None, "no second_partner, so separation between partners won't be tested"),
+        (spec.kind == "rest" and target.auth.type != "none" and target.second_partner is None, "no second_partner, so separation between accounts won't be tested"),
         (not spec.is_crs and not target.checks, "no checks file, so only the contract's own rules will be tested"),
         (target.rate_limit is None, "no rate_limit, so rate limiting won't be tested"),
     ]
     for applies, text in limits:
         if applies:
             print(f"  - {text}")
+    return PASSED
+
+
+def person(args) -> Credentials:
+    target = load_target(args.target)
+    auth = target.second_partner if args.second else target.auth
+    if auth is None or auth.type not in PERSONAL:
+        raise ConfigError(f"{'second_partner' if args.second else 'auth'} in {args.target} doesn't need a person. Only the types browser and device do")
+    if problems := target.problems():
+        raise ConfigError(f"{args.target} can't be used yet:\n  - " + "\n  - ".join(problems))
+    return Credentials(auth, target.base_url, target.timeout, set())
+
+
+def command_login(args) -> int:
+    credentials = person(args)
+    credentials.log_in()
+    print("Signed in. You won't be asked again until this sign-in runs out.")
+    if not credentials._refresh:
+        print("This service gave no refresh token, so that will be soon. Asking for the scope offline_access often helps.")
+    return PASSED
+
+
+def command_logout(args) -> int:
+    print("Signed out." if person(args).log_out() else "Nobody was signed in.")
     return PASSED
 
 
@@ -264,6 +321,12 @@ def main(argv=None) -> int:
     check.add_argument("--target", default=DEFAULT_TARGET)
     check.set_defaults(action=command_check)
 
+    for name, action, text in (("login", command_login, "sign in as a person, once"), ("logout", command_logout, "forget a saved sign-in")):
+        person = commands.add_parser(name, help=text)
+        person.add_argument("--target", required=True)
+        person.add_argument("--second", action="store_true", help="the second_partner account")
+        person.set_defaults(action=action)
+
     paper = commands.add_parser("certificate", help="redo the certificate from saved results")
     paper.add_argument("--result", help="saved results (default: the latest under reports/)")
     paper.add_argument("--template", help="your HTML template")
@@ -284,6 +347,9 @@ def main(argv=None) -> int:
     except (ConfigError, ContractError) as error:
         print(error, file=sys.stderr)
         return BAD_SETUP
+    except SignInError as error:
+        print(f"Couldn't sign in: {error}", file=sys.stderr)
+        return UNREACHABLE
 
 
 if __name__ == "__main__":

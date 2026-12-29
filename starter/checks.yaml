@@ -5,13 +5,18 @@
 #            into lists and objects           headers   headers that must be there
 #   under_ms the longest it may take          save      keep a value for later steps
 #
+#            errors true if it should be refused (GraphQL and SOAP)
+#            file    the download must be identical to this file
+#
 # {{name}} is a saved value. {{today+30}} is a date. {{random}} is 8 random characters.
-checks:
-  - name: The API is up
-    why: Replace this with something that matters to you.
-    steps:
-      - send: GET /health
-        expect: {status: 200, under_ms: 1000}
+# To add one, delete the [] below, then remove the # from an example and change it.
+checks: []
+
+#  - name: Products come back quickly
+#    why: The home page waits for them.
+#    steps:
+#      - send: GET /products
+#        expect: {status: 200, under_ms: 1000}
 
 #  - name: A new customer can be read back
 #    steps:
@@ -23,3 +28,16 @@ checks:
 #        expect: {status: 200, body: {name: Ada Lovelace}}
 #    clean_up:
 #      - send: DELETE /customers/{{customer}}
+
+#  - name: A picture comes back unchanged
+#    steps:
+#      - send: POST /files
+#        form: {caption: Mine}
+#        files: {file: mine.png}
+#        save: {file: id}
+#      - {send: "GET /files/{{file}}", expect: {file: mine.png}}
+
+#  - name: GraphQL and SOAP work too
+#    steps:
+#      - {graphql: "query One($id: ID!) { book(id: $id) { title } }", variables: {id: 1}, expect: {body: {data.book.title: Emma}}}
+#      - {soap: GetForecast, body: {city: Oslo, day: "{{today}}"}, expect: {body: {city: Oslo}}}

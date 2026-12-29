@@ -1,14 +1,37 @@
 # CRS Certification Harness
 
-Tests an API against its OpenAPI contract, keeps the evidence, and issues a certificate if it passes.
+**Checks that an API does what it promises, and gives you a report to prove it.**
 
-It was built for hotel central reservation systems (CRS), and has extra checks for them: double-booked rooms, wrong currencies, one partner seeing another's guests. The rest works with any API that has an OpenAPI 3 file.
+New here? Follow the [step-by-step guide](GUIDE.md). You don't need to know how to code.
 
-- [A failing report](reports/certification-report.html), for the bundled hotel API with nine deliberate defects
+## Why it exists
+
+Two systems, such as a hotel's booking system and a travel site, talk to each other through an API. If the API doesn't do what its documentation says, the problems show up with real customers: a room sold twice, a price in the wrong currency, one company seeing another's bookings.
+
+Checking by hand takes hours, has to be repeated after every change, and leaves little proof. This does it with one command. You get a report of what's broken, and a certificate if nothing is. It's like a car inspection: the API is the car, its documentation is the rulebook, and the certificate is the sticker.
+
+## Who it's for
+
+| Who | What they get |
+|---|---|
+| Business and QA analysts | Requirements turned into proof, without hours of clicking |
+| Integration and partner teams | A clear yes or no before going live, with the exact request that failed |
+| Developers | A warning after a change, not after a complaint |
+| Managers and partners | An answer to "is it ready?" that needs no technical knowledge |
+
+If you aren't connecting to an API or releasing one, you don't need this.
+
+## What it looks like
+
+- [A failing report](reports/certification-report.html), for the sample hotel API with nine deliberate defects
 - [The same API after fixes](reports/sample-after-fixes.html), with progress over five runs
 - [The certificate it earned](reports/sample-certificate.html)
 
 Download these to see them as pages.
+
+## An independent project
+
+The sample hotel system is made up, runs only on your computer and copies no company's API. Everything else follows public standards: [OpenAPI](https://www.openapis.org), OAuth 2, [GraphQL](https://graphql.org), SOAP and the [OWASP API Security Top 10](https://owasp.org/API-Security/). A test fails if an address outside a short approved list is added.
 
 ## Try it
 
@@ -19,7 +42,7 @@ pip install git+https://github.com/PakshalShah30/crs-certification-harness
 crs-harness run
 ```
 
-This starts a small hotel API on your computer, tests it, and writes a report to `reports/`. It fails, as it should: 13 of 43 checks catch the nine defects. To see a pass, run `crs-harness run --defects none`.
+This starts a small hotel API on your computer, tests it, and writes a report to `reports/`. It fails, as it should: 13 of 49 checks catch the nine defects. To see a pass, run `crs-harness run --defects none`.
 
 ## Use your own API
 
@@ -49,10 +72,10 @@ For any API, the harness then:
 - calls every endpoint it can read, and compares each answer with the contract: status, required headers, and the type and format of every field
 - sends values that break the contract's own rules, and expects them to be refused
 - tries every endpoint with no credentials and with made-up ones
-- sends hostile text, and looks for crashes and leaked details
+- looks for the well-known mistakes in the OWASP API Security Top 10 (more below)
 - runs your own checks
 
-A hotel API that follows [`spec/crs-openapi.yaml`](spec/crs-openapi.yaml) gets 43 checks. Start from [`targets/partner-template.yaml`](targets/partner-template.yaml) for one of those.
+A hotel API that follows [`spec/crs-openapi.yaml`](spec/crs-openapi.yaml) gets 49 checks. Start from [`targets/partner-template.yaml`](targets/partner-template.yaml) for one of those.
 
 ### Your own checks
 
@@ -76,7 +99,46 @@ checks:
 - It refuses to run against a target marked production, or to send credentials without https.
 - Passwords and keys come from environment variables. They are hidden in reports.
 - A booking whose outcome is unknown is never sent twice. Other requests are retried.
-- Hotel test bookings are cancelled at the end, and any that won't cancel are listed. For other APIs, use `clean_up` in your checks. If your API accepts an invalid value it should have refused, that record stays behind.
+- Test records are removed at the end, where the contract has a way to delete them, and any that won't go are listed. Records your own checks make are yours to remove, with `clean_up`. For GraphQL and SOAP, records made by the built-in checks stay, so use a test system.
+
+## Uploads, GraphQL and SOAP
+
+The harness works out which kind of API you have from `spec`.
+
+| Kind | `spec` | Extra checks |
+|---|---|---|
+| Uploads | Your OpenAPI file | Files that aren't what they claim, `../` in file names, missing, empty and oversized files |
+| GraphQL | `schema.graphql`, or `introspection` to ask the API | Answers against the schema, oversized queries, changes made through a link, a schema strangers can read |
+| SOAP | `service.wsdl`, or an address ending in `?wsdl` | Answers against the WSDL's schema, messages that break each rule, XML that reaches for other files |
+
+Examples of each are in `target.yaml` and `checks.yaml`. For SOAP, list the operations that only read under `reads`; the others need `allow_writes`.
+
+## Sign-in that needs a person
+
+If your API's sign-in opens a web page, set `type: browser`. If it gives you a code to enter on another device, set `type: device`. Then sign in once:
+
+```bash
+crs-harness login --target target.yaml
+```
+
+Later runs renew the sign-in without you, for as long as the service allows. It's saved in your user folder, not in the project, readable only by you on Mac and Linux. `crs-harness logout` removes it. For `browser`, the service must accept `http://localhost:8765/callback` as a return address, or whatever you set as `redirect_url`.
+
+## Security checks
+
+| OWASP risk | What is checked |
+|---|---|
+| API1 Seeing someone else's records | A second account tries to read, list, change and delete the first one's records |
+| API2 Weak sign-in | No credentials, made-up ones, and altered, expired, unsigned and easily forged tokens |
+| API3 Fields you shouldn't see or set | Choosing your own ID or role, and passwords in answers |
+| API4 No limits on use | Rate limits, page sizes, upload sizes and oversized queries |
+| API5 Functions meant for others | Endpoints you list under `admin_only` |
+| API7 Fetching private addresses | Web addresses that point inside the network |
+| API8 Unsafe settings | Encryption, access from other websites, hostile text and broken requests |
+| API9 Forgotten pages | Exposed settings files, and methods missing from the contract |
+
+API6 (abusing a normal process, such as buying up stock) and API10 (trusting other companies' APIs) need someone who knows your business. Every report says what was checked and what is left for a person.
+
+If you decide to live with a result, list it under `accepted` with a reason. It will show on the certificate as not covered.
 
 ## Plant your own failures
 
@@ -142,7 +204,7 @@ The hotel booking flow is also a [Postman collection](collection/) you can hand 
 ```mermaid
 flowchart LR
     target["target.yaml"] --> run["crs-harness run"]
-    spec["OpenAPI file"] --> run
+    spec["OpenAPI, GraphQL or WSDL"] --> run
     checks["checks.yaml"] --> run
     run <-->|"sign in, retry, pace"| api["Your API"]
     run --> evidence["Every request and answer"]
@@ -163,10 +225,13 @@ To work on it: `pip install -r requirements.txt`, then `python -m pytest`. The t
 
 ## Limits
 
-- It hasn't been run against a real partner's system yet, only the bundled hotel API and a small shop API in the tests.
-- The security checks are basic. They don't replace a penetration test.
-- It reads OpenAPI 3.0 and 3.1, and checks JSON bodies. It doesn't handle GraphQL, SOAP or file uploads, or sign-in that needs a person.
-- Separation between partners and double-booking are automatic for hotel APIs only. For others, write a check that uses `auth: other`.
+- It hasn't been run against a real partner's system yet, only against samples made for its tests.
+- The security checks find well-known mistakes. They don't replace a penetration test, where a person tries to break in.
+- It can't get past CAPTCHAs, text-message codes on every sign-in, or fingerprint prompts without a person.
+- Uploads aren't tested with viruses, and it can't tell whether your API scans for them.
+- GraphQL subscriptions, and SOAP security beyond a username and password (such as signed messages), aren't supported.
+- "One account can't see another's records" is automatic for REST. For GraphQL and SOAP, write a check that uses `auth: other`.
+- It hasn't been tested on Windows.
 
 ## License
 

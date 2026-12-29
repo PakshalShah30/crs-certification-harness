@@ -1,27 +1,25 @@
 """HTTP client that signs in, retries safely, and records every exchange."""
 from __future__ import annotations
 
-import base64
+import hashlib
 import json
-import os
 import random
+import shlex
 import threading
 import time
 from dataclasses import dataclass, field
-from urllib.parse import quote, urljoin
 
 import requests
 from urllib3.exceptions import NewConnectionError
 
-from .config import Auth, Target
+from . import xmltools
+from .config import Target
+from .signin import RENEWABLE, Credentials
 
 TEMPORARY = {429, 502, 503, 504}
+READABLE = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded", "graphql", "yaml")
 PRIVATE_HEADERS = {"authorization", "x-api-key", "cookie", "set-cookie", "proxy-authorization"}
 HIDDEN = "[hidden]"
-
-
-class SignInError(Exception):
-    """The target didn't give us an access token."""
 
 
 @dataclass
@@ -41,6 +39,19 @@ class Exchange:
     error: str = ""
     check_id: str = ""
     contract_errors: list = field(default_factory=list)
+    operation: str = ""  # for GraphQL and SOAP, where every request has the same address
+    request_args: str = ""  # curl options for a body that isn't plain JSON
+    sha256: str = ""  # of the bytes that came back
+    size: int = 0
+
+    @property
+    def content_type(self) -> str:
+        return next((v for k, v in self.response_headers.items() if k.lower() == "content-type"), "").lower()
+
+    @property
+    def data(self):
+        """The answer as plain values, whether it came as JSON or as XML."""
+        return self.json if not self.response_body.lstrip().startswith("<") else xmltools.as_data(self.response_body)
 
     @property
     def json(self):
@@ -55,64 +66,7 @@ class Exchange:
 
     @property
     def summary(self) -> str:
-        return f"{self.method} {self.path} returned {self.status if self.status else 'nothing: ' + self.error}"
-
-
-class Credentials:
-    """Turns an auth profile into request headers, renewing tokens when needed."""
-
-    def __init__(self, auth: Auth, base_url: str, timeout: float, secrets: set[str]):
-        self.auth, self.base_url, self.timeout, self.secrets = auth, base_url, timeout, secrets
-        self._lock = threading.Lock()
-        self._token, self._expires_at = "", 0.0
-        for name in (auth.key_env, auth.token_env, auth.client_secret_env):
-            if name and os.environ.get(name):
-                secrets.add(os.environ[name])
-
-    def headers(self) -> dict:
-        if self.auth.type == "api_key":
-            return {self.auth.header: os.environ[self.auth.key_env]}
-        if self.auth.type == "bearer":
-            return {"Authorization": f"Bearer {os.environ[self.auth.token_env]}"}
-        if self.auth.type == "oauth2":
-            return {"Authorization": f"Bearer {self.token()}"}
-        return {}
-
-    def token(self) -> str:
-        with self._lock:
-            if time.monotonic() >= self._expires_at:
-                self._fetch()
-            return self._token
-
-    def forget(self, rejected: str) -> None:
-        """Drop a token the server refused, unless it has been renewed already."""
-        with self._lock:
-            if self._token and self._token in rejected:
-                self._expires_at = 0.0
-
-    def _fetch(self) -> None:
-        client_id = os.environ[self.auth.client_id_env]
-        secret = os.environ[self.auth.client_secret_env]
-        form, headers = {"grant_type": "client_credentials"}, {}
-        if self.auth.scope:
-            form["scope"] = self.auth.scope
-        if self.auth.send_as == "basic":
-            pair = f"{quote(client_id, safe='')}:{quote(secret, safe='')}"
-            headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
-        else:
-            form.update(client_id=client_id, client_secret=secret)
-        url = urljoin(self.base_url.rstrip("/") + "/", self.auth.token_url)
-        try:
-            response = requests.post(url, data=form, headers=headers, timeout=self.timeout, allow_redirects=False)
-            body = response.json() if response.status_code == 200 else {}
-        except (requests.RequestException, ValueError) as error:
-            raise SignInError(f"couldn't get a token from {url}: {type(error).__name__}") from None
-        if not isinstance(body, dict) or not body.get("access_token"):
-            raise SignInError(f"couldn't get a token from {url}: it answered {response.status_code}")
-        self._token = body["access_token"]
-        self.secrets.add(self._token)
-        lifetime = float(body.get("expires_in") or 300)
-        self._expires_at = time.monotonic() + max(lifetime - 30, lifetime / 2)
+        return f"{self.operation or f'{self.method} {self.path}'} returned {self.status if self.status else 'nothing: ' + self.error}"
 
 
 class Client:
@@ -134,8 +88,17 @@ class Client:
 
     # -- sending ----------------------------------------------------------
 
-    def send(self, method: str, path: str, *, json_body=None, params=None, auth="main", headers=None, retry=True, pace=True) -> Exchange:
-        """Send a request. `auth` is "main", "other", None, or a dict of headers."""
+    def send(self, method: str, path: str, *, json_body=None, params=None, auth="main", headers=None, retry=True, pace=True,
+             form=None, files=None, raw=None, operation="") -> Exchange:  # fmt: skip
+        """Send a request. `auth` is "main", "other", None, or a dict of headers.
+
+        The body is one of `json_body`, `form` (alone, or with `files` for an
+        upload) or `raw`. A file is (name, bytes, content type).
+        """
+        parts = None
+        if files is not None:
+            # Text fields go in the same way, so that an upload without its file is still an upload.
+            parts = [(k, (None, str(v))) for k, v in (form or {}).items()] + list(files)
         credentials = {"main": self.main, "other": self.other}.get(auth) if isinstance(auth, str) else None
         own_headers = headers or {}
         attempts = self.target.retry.attempts if retry else 1
@@ -153,6 +116,7 @@ class Client:
             try:
                 response = self._session().request(
                     method, self.base_url + path, json=json_body, params=params, headers=headers,
+                    data=raw if raw is not None else None if parts else form, files=parts,
                     timeout=self.target.timeout, allow_redirects=False,
                 )  # fmt: skip
             except requests.RequestException as problem:
@@ -160,7 +124,7 @@ class Client:
 
             # A token can be revoked early. Sign in again once before giving up.
             if response is not None and response.status_code == 401 and credentials and not renewed:
-                if credentials.auth.type == "oauth2":
+                if credentials.auth.type in RENEWABLE:
                     credentials.forget(headers.get("Authorization", ""))
                     renewed = True
                     continue
@@ -170,6 +134,9 @@ class Client:
             break
 
         exchange = self._record(method, path, headers, json_body, response, error)
+        exchange.operation = operation
+        if json_body is None:
+            exchange.request_body, exchange.request_args = self._describe(form, files, raw, headers)
         exchange.elapsed_ms = round((time.monotonic() - started) * 1000)
         exchange.attempts = attempt
         for failure in self.planted:
@@ -228,6 +195,22 @@ class Client:
         private = PRIVATE_HEADERS | {self.target.auth.header.lower()}
         return {k: HIDDEN if k.lower() in private else self.hide(str(v)) for k, v in dict(headers).items()}
 
+    def _describe(self, form, files, raw, headers) -> tuple[str, str]:
+        """What was sent, for a person to read, and as options for curl."""
+        if raw is not None:
+            text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+            text = self.hide(text) if len(text) < 20_000 and "\0" not in text else f"({len(raw)} bytes)"
+            kind = next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+            action = next((v for k, v in headers.items() if k.lower() == "soapaction"), "")
+            extra = f"-H {shlex.quote('SOAPAction: ' + action)} " if action else ""
+            return text, f"-H {shlex.quote('Content-Type: ' + kind)} {extra}--data-binary {shlex.quote(text)}"
+        fields = [f"{k}={self.hide(str(v))}" for k, v in (form or {}).items()]
+        if files is None:
+            return "&".join(fields), " ".join(f"--data-urlencode {shlex.quote(f)}" for f in fields)
+        lines = fields + [f"{field}=({name}, {len(content)} bytes, {kind})" for field, (name, content, kind) in files]
+        sent = fields + [f"{field}=@{name};type={kind}" for field, (name, _, kind) in files]
+        return "\n".join(lines), " ".join(f"-F {shlex.quote(f)}" for f in sent)
+
     def _record(self, method, path, headers, json_body, response, error) -> Exchange:
         exchange = Exchange(method, path, self.hide(self.base_url + path), self.hide_headers(headers))
         if json_body is not None:
@@ -236,7 +219,12 @@ class Client:
             exchange.url = self.hide(response.request.url)
             exchange.status = response.status_code
             exchange.response_headers = self.hide_headers(response.headers)
-            exchange.response_body = self.hide(response.text)
+            exchange.size, exchange.sha256 = len(response.content), hashlib.sha256(response.content).hexdigest()
+            kind = response.headers.get("Content-Type", "").lower()
+            if response.content and kind and not any(word in kind for word in READABLE):
+                exchange.response_body = f"({exchange.size} bytes of {kind.split(';')[0]})"
+            else:
+                exchange.response_body = self.hide(response.text)
         else:
             exchange.error = self.hide(f"{type(error).__name__}")
         return exchange

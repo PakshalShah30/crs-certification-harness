@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "crs-certification-harness"
-description = "Certify an API against its OpenAPI contract, with extra checks for hotel booking systems."
+description = "Test an API against its contract (OpenAPI, GraphQL or SOAP), and certify it if nothing fails."
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Pakshal Shah" }]
@@ -17,6 +17,9 @@ dependencies = [
   "openapi-schema-validator>=0.9,<0.10",
   "openapi-spec-validator>=0.9,<0.10",
   "rfc3339-validator>=0.1.4,<0.2",
+  "graphql-core>=3.2.6,<3.3",
+  "zeep>=4.3.1,<5",
+  "lxml>=5.3,<7",
   # The bundled API
   "fastapi>=0.115,<1",
   "uvicorn>=0.34,<1",
