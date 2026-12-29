@@ -51,7 +51,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from datetime import date, datetime, timezone
-from typing import Literal, Optional
+from typing import Literal
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
@@ -108,7 +108,7 @@ def issue_token(partner: str, lifetime: int = TOKEN_LIFETIME_SECONDS) -> str:
     return f"{payload}.{_sign(payload)}"
 
 
-def partner_from_token(token: str) -> Optional[str]:
+def partner_from_token(token: str) -> str | None:
     payload, _, signature = token.partition(".")
     if not hmac.compare_digest(signature.encode(), _sign(payload).encode()):
         return None
@@ -119,7 +119,7 @@ def partner_from_token(token: str) -> Optional[str]:
     return claims["sub"]
 
 
-def _identify(request: Request) -> Optional[str]:
+def _identify(request: Request) -> str | None:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() == "bearer":
         return partner_from_token(token)
@@ -310,12 +310,12 @@ class ReservationCreate(BaseModel):
 
 
 class ReservationUpdate(BaseModel):
-    checkin: Optional[date] = None
-    checkout: Optional[date] = None
-    guest_name: Optional[str] = None
-    guest_email: Optional[EmailStr] = None
-    guests: Optional[int] = Field(default=None, ge=1, le=10)
-    status: Optional[Literal["confirmed", "cancelled"]] = None
+    checkin: date | None = None
+    checkout: date | None = None
+    guest_name: str | None = None
+    guest_email: EmailStr | None = None
+    guests: int | None = Field(default=None, ge=1, le=10)
+    status: Literal["confirmed", "cancelled"] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -353,7 +353,7 @@ def list_properties():
 
 
 @app.get("/rates")
-def list_rates(property_id: Optional[str] = Query(default=None)):
+def list_rates(property_id: str | None = Query(default=None)):
     if property_id is not None:
         if property_id not in PROPERTY_IDS:
             raise HTTPException(status_code=404, detail=f"Unknown property_id '{property_id}'")
@@ -447,7 +447,7 @@ def _price(nightly_rate: float, checkin: date, checkout: date) -> dict:
     return {"nights": nights, "total_amount": round(nightly_rate * nights, 2)}
 
 
-def _find_reservation(reservation_id: str, partner: str) -> Optional[dict]:
+def _find_reservation(reservation_id: str, partner: str) -> dict | None:
     if "'" in reservation_id and has_defect(8):
         # DEFECT 8: what an API that builds SQL by hand tends to do.
         raise HTTPException(

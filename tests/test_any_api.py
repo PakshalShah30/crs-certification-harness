@@ -1,6 +1,5 @@
 """An unrelated API: your own checks, planted failures and your own certificate."""
 import json
-import os
 import subprocess
 import sys
 import time
