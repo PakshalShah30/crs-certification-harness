@@ -22,6 +22,11 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
+      - name: It installs and runs outside this folder
+        run: |
+          pip install build && python -m build --wheel
+          python -m venv /tmp/clean && /tmp/clean/bin/pip install dist/*.whl
+          cd /tmp && clean/bin/crs-harness init my-api && clean/bin/crs-harness run --defects none
 
   certification:
     name: Certify the bundled API with Newman
@@ -40,9 +45,9 @@ jobs:
       - name: The Postman collection matches the script that builds it
         run: python scripts/_build_collection.py && git diff --exit-code collection/
       - name: Every known defect is caught, and nothing else fails
-        run: python -m harness run --engine newman --expect-defects --out report/with-defects
+        run: python -m crs_harness run --engine newman --expect-defects --out report/with-defects
       - name: An API without defects passes
-        run: python -m harness run --engine newman --defects none --out report/after-fixes
+        run: python -m crs_harness run --engine newman --defects none --out report/after-fixes
       - uses: actions/upload-artifact@v4
         if: always()
         with:

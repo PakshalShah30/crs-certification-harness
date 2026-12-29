@@ -4,10 +4,10 @@
 
 - **System tested:** Bundled mock CRS
 - **Address:** Started by the harness on this computer
-- **Date:** 29 December 2026, 05:38 UTC
+- **Date:** 29 December 2026, 05:51 UTC
 - **Contract:** CRS Certification API, version 1.1.0
-- **Requests:** 410, in 12 seconds
-- **Engine:** Newman, for the booking flow
+- **Requests:** 415, in 13 seconds
+- **Checks run by:** Python, with Newman for the booking flow
 
 ## Results by area
 
@@ -38,7 +38,7 @@
 
 ### GET /properties responses match the contract
 
-- status 429 must include a Retry-After header (109 of 156 responses)
+- status 429 must include a Retry-After header (114 of 156 responses)
 - Known defect CRS-DEFECT-7: Rate-limited answers don't say when to try again
 
 ### GET /reservations/{reservation_id} responses match the contract
@@ -89,10 +89,10 @@
 
 ### Hostile text is handled safely
 
-- "' OR '1'='1" in a reservation id: got a 500
-- "' OR '1'='1" in a reservation id: the answer gives away internal details
-- "'; DROP TABLE reservations; --" in a reservation id: got a 500
-- "'; DROP TABLE reservations; --" in a reservation id: the answer gives away internal details
+- "' OR '1'='1" as reservation_id in GET /reservations/{reservation_id}: got a 500
+- "' OR '1'='1" as reservation_id in GET /reservations/{reservation_id}: the answer gives away internal details
+- "'; DROP TABLE reservations; --" as reservation_id in GET /reservations/{reservation_id}: got a 500
+- "'; DROP TABLE reservations; --" as reservation_id in GET /reservations/{reservation_id}: the answer gives away internal details
 - Known defect CRS-DEFECT-8: A quote mark in a booking number causes a crash that shows database details
 
 ### Too many requests are slowed down politely
@@ -121,7 +121,7 @@
 | Contract | GET /health responses match the contract | Passed | 2 responses |
 | Contract | GET /properties responses match the contract | Failed | 156 responses |
 | Contract | GET /rates responses match the contract | Passed | 10 responses |
-| Contract | GET /availability responses match the contract | Passed | 7 responses |
+| Contract | GET /availability responses match the contract | Passed | 12 responses |
 | Contract | POST /reservations responses match the contract | Passed | 103 responses |
 | Contract | GET /reservations/{reservation_id} responses match the contract | Failed | 46 responses |
 | Contract | PUT /reservations/{reservation_id} responses match the contract | Failed | 6 responses |
@@ -146,16 +146,16 @@
 | Security | An expired token is refused | Failed |  |
 | Security | One partner can't see another's bookings | Failed |  |
 | Security | Hostile text is handled safely | Failed |  |
-| Security | Too many requests are slowed down politely | Failed | 150 requests, 109 slowed down |
+| Security | Too many requests are slowed down politely | Failed | 150 requests, 114 slowed down |
 
 ## Contract coverage
 
 | Endpoint | Answers seen | Never seen |
 |---|---|---|
 | GET /health | 200 (2) | none |
-| GET /properties | 200 (44), 401 (3), 429 (109) | none |
+| GET /properties | 200 (39), 401 (3), 429 (114) | none |
 | GET /rates | 200 (2), 401 (2), 404 (6) | 429 |
-| GET /availability | 200 (4), 401 (2), 422 (1) | 404, 429 |
+| GET /availability | 200 (4), 401 (2), 404 (5), 422 (1) | 429 |
 | POST /reservations | 201 (77), 401 (2), 422 (24) | 404, 409, 429 |
 | GET /reservations/{reservation_id} | 200 (39), 401 (2), 404 (3), 500 (2) | 429 |
 | PUT /reservations/{reservation_id} | 200 (4), 401 (2) | 404, 409, 422, 429 |

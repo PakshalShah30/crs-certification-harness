@@ -126,6 +126,7 @@ class Client:
             if target.second_partner
             else None
         )
+        self.planted = []
         self.on_exchange = on_exchange or (lambda exchange: None)
         self._local = threading.local()
         self._pace_lock = threading.Lock()
@@ -133,9 +134,10 @@ class Client:
 
     # -- sending ----------------------------------------------------------
 
-    def send(self, method: str, path: str, *, json_body=None, params=None, auth="main", retry=True, pace=True) -> Exchange:
+    def send(self, method: str, path: str, *, json_body=None, params=None, auth="main", headers=None, retry=True, pace=True) -> Exchange:
         """Send a request. `auth` is "main", "other", None, or a dict of headers."""
         credentials = {"main": self.main, "other": self.other}.get(auth) if isinstance(auth, str) else None
+        own_headers = headers or {}
         attempts = self.target.retry.attempts if retry else 1
         renewed = False
         started = time.monotonic()
@@ -144,6 +146,7 @@ class Client:
             attempt += 1
             headers = {"Accept": "application/json", "User-Agent": "crs-certification-harness"}
             headers |= credentials.headers() if credentials else (auth if isinstance(auth, dict) else {})
+            headers |= own_headers
             if pace:
                 self._wait_for_slot()
             response, error = None, None
@@ -158,7 +161,7 @@ class Client:
             # A token can be revoked early. Sign in again once before giving up.
             if response is not None and response.status_code == 401 and credentials and not renewed:
                 if credentials.auth.type == "oauth2":
-                    credentials.forget(headers["Authorization"])
+                    credentials.forget(headers.get("Authorization", ""))
                     renewed = True
                     continue
             if attempt < attempts and self._worth_retrying(method, response, error):
@@ -169,6 +172,9 @@ class Client:
         exchange = self._record(method, path, headers, json_body, response, error)
         exchange.elapsed_ms = round((time.monotonic() - started) * 1000)
         exchange.attempts = attempt
+        for failure in self.planted:
+            if failure.matches(exchange):
+                failure.apply(exchange)
         self.on_exchange(exchange)
         return exchange
 

@@ -6,13 +6,16 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
 
 from .client import Client, Exchange, SignInError
+from .planted import Planted
 from .config import Target
 from .contract import Contract
 
 FUNCTIONAL, CONTRACT, DATA, CONCURRENCY, SECURITY = "Booking flow", "Contract", "Data", "Concurrency", "Security"
-CATEGORIES = [FUNCTIONAL, CONTRACT, DATA, CONCURRENCY, SECURITY]
+YOURS, ENDPOINTS = "Your checks", "Endpoints"
+CATEGORIES = [YOURS, FUNCTIONAL, ENDPOINTS, CONTRACT, DATA, CONCURRENCY, SECURITY]
 
 
 @dataclass
@@ -55,6 +58,8 @@ class Run:
         self.started = datetime.now(timezone.utc)
         self.finished = self.started
         self.engine = "python"
+        self.planted: list[Planted] = []  # results of planting failures, if that was the point
+        self.full = True  # False when only some areas were run
         self.checks: list[Check] = []
         self.exchanges: list[Exchange] = []
         self.bookings: dict[str, str] = {}  # still-open reservation id -> whose it is
@@ -72,6 +77,8 @@ class Run:
                 exchange.check_id = self._current.id
                 self._current.exchanges.append(len(self.exchanges))
             self.exchanges.append(exchange)
+            if not self.contract.is_crs:
+                return
             reservation_id = exchange.get("reservation_id")
             if exchange.method == "POST" and exchange.status == 201 and reservation_id:
                 self.bookings.setdefault(reservation_id, "main")
@@ -113,6 +120,23 @@ class Run:
         self.need_writes()
         if not self.target.allow_load:
             raise Skip("allow_load is off for this target")
+
+    def address(self, op, change: dict | None = None) -> tuple[str, dict, list[str]]:
+        """A path and query for an endpoint, and any parameters nobody gave a value for."""
+        known, unknown = self.target.params | (change or {}), []
+        path, query = op.path, {}
+        for parameter in op.parameters:
+            name, schema = parameter["name"], parameter.get("schema", {})
+            options = [known.get(name), parameter.get("example"), schema.get("example"), schema.get("default"), *schema.get("enum", [])[:1]]
+            value = next((v for v in options if v is not None), None)
+            if value is None and (parameter.get("required") or parameter["in"] == "path"):
+                unknown.append(name)
+                value = {"integer": 0, "number": 0}.get(schema.get("type"), "does-not-exist")
+            if parameter["in"] == "path":
+                path = path.replace("{" + name + "}", quote(str(value), safe=""))
+            elif value is not None:
+                query[name] = value
+        return path, query, unknown
 
     def stay(self, offset: int = 0, nights: int = 3) -> tuple[str, str]:
         """Dates in the future, so they stay valid whenever this runs."""
@@ -156,6 +180,8 @@ class Run:
 
     @property
     def verdict(self) -> str:
+        if self.planted:
+            return "TEST RUN"
         if self.failures:
             return "FAIL"
         return "PASS" if self.count("pass") else "NOT TESTED"

@@ -1,12 +1,12 @@
 """The report shows text from the API being tested, which can't be trusted."""
 import pytest
 
-from harness.client import Exchange
-from harness.config import ROOT, Target
-from harness.contract import Contract
-from harness.history import History
-from harness.report import as_curl, render_html, render_markdown
-from harness.run import DATA, Run
+from crs_harness.client import Exchange
+from crs_harness.config import ROOT, Target
+from crs_harness.contract import Contract
+from crs_harness.history import History
+from crs_harness.report import as_curl, render_html, render_markdown
+from crs_harness.run import DATA, Run
 
 NASTY = "</pre><script>alert(1)</script>"
 

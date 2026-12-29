@@ -18,8 +18,11 @@ READ_FOLDERS = ["1 - System", "2 - Properties", "3 - Rates", "4 - Availability"]
 
 
 def find_newman() -> str | None:
-    local = ROOT / "node_modules" / ".bin" / "newman"
-    return str(local) if local.exists() else shutil.which("newman")
+    for folder in (Path.cwd(), ROOT):
+        local = folder / "node_modules" / ".bin" / "newman"
+        if local.exists():
+            return str(local)
+    return shutil.which("newman")
 
 
 def run(run: Run) -> None:

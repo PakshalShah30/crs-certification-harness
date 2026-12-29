@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from harness.__main__ import main
+from crs_harness.__main__ import main
 
 ALL_DEFECTS = range(1, 10)
 
@@ -53,7 +53,7 @@ def test_without_expect_defects_a_failing_api_fails(certify):
 
 
 def test_a_flaky_network_does_not_cause_false_failures(certify, tmp_path):
-    from harness.__main__ import DEFAULT_TARGET
+    from crs_harness.__main__ import DEFAULT_TARGET
 
     flaky = tmp_path / "flaky.yaml"
     flaky.write_text(DEFAULT_TARGET.read_text().replace("flaky_every: 0", "flaky_every: 4"))
@@ -75,8 +75,8 @@ def test_progress_and_new_failures_are_reported(certify):
 
 def test_a_partner_api_the_harness_did_not_start(tmp_path, monkeypatch):
     """The route a real partner takes: a running system, an API key, no extras."""
-    from harness.config import Mock
-    from harness.mock_server import mock_server
+    from crs_harness.config import Mock
+    from crs_harness.mock_server import mock_server
 
     monkeypatch.setenv("PARTNER_KEY", "demo-api-key")
     with mock_server(Mock(defects="none", rate_limit=0)) as address:

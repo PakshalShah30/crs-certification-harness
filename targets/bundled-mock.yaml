@@ -1,5 +1,6 @@
 # The API that ships with this repo. The harness starts it, so it needs no setup.
 name: Bundled mock CRS
+title: CRS certification report
 
 mock:
   defects: all        # all, none, or a list such as "1,4,9"

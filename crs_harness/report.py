@@ -10,6 +10,7 @@ import shlex
 from html import escape
 from pathlib import Path
 
+from .certificate import fingerprint
 from .history import Changes, PastRun
 from .run import CATEGORIES, Check, Run
 
@@ -39,6 +40,9 @@ def as_curl(exchange) -> str:
 
 def headline(run: Run, surprises: list[Check]) -> str:
     ran = run.count("pass") + len(run.failures)
+    if run.planted:
+        caught = sum(bool(p.caught_by) for p in run.planted)
+        return f"{caught} of {len(run.planted)} planted failures were caught. This was a test of the checks, not of the API. The results below are from the API without them."
     if run.verdict == "NOT TESTED":
         return "Nothing could be tested with these settings."
     if run.verdict == "PASS":
@@ -56,14 +60,13 @@ def headline(run: Run, surprises: list[Check]) -> str:
 
 
 def facts(run: Run) -> list[tuple[str, str]]:
-    engine = "Newman, for the booking flow" if run.engine == "newman" else "Python"
     return [
         ("System tested", run.target.name),
         ("Address", run.client.base_url if not run.target.mock else "Started by the harness on this computer"),
         ("Date", run.started.strftime("%d %B %Y, %H:%M UTC")),
         ("Contract", f"{run.contract.title}, version {run.contract.version}"),
         ("Requests", f"{len(run.exchanges)}, in {(run.finished - run.started).total_seconds():.0f} seconds"),
-        ("Engine", engine),
+        ("Checks run by", "Python, with Newman for the booking flow" if run.engine == "newman" else "Python"),
     ]
 
 
@@ -83,7 +86,7 @@ CSS = """
 main{max-width:980px;margin:auto;padding:40px 24px 80px}h1,h2,h3{font-family:Georgia,"Times New Roman",serif;font-weight:500;line-height:1.2;margin:0;overflow-wrap:anywhere}
 h1{font-size:34px}h2{font-size:26px;margin:56px 0 16px;padding-top:20px;border-top:1px solid var(--rule)}h3{font-size:19px}p{margin:8px 0}
 header{display:flex;gap:16px;align-items:center;margin-bottom:32px}header b{width:44px;height:44px;border-radius:8px;background:var(--ink);color:var(--paper);display:grid;place-items:center;font-family:Georgia,serif}
-.verdict{color:#fff;border-radius:8px;padding:28px 32px;background:var(--soft)}.verdict.PASS{background:var(--good)}.verdict.FAIL{background:var(--bad)}
+.verdict{color:#fff;border-radius:8px;padding:28px 32px;background:var(--soft)}.verdict.PASS{background:var(--good)}.verdict.FAIL{background:var(--bad)}.verdict.TEST{background:#855a18}
 .verdict strong{display:block;font:500 46px/1.1 Georgia,serif}.verdict p{font-size:19px;margin:10px 0 0;max-width:44em}
 dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 28px;margin:28px 0 0}dt{color:var(--soft);font-size:14px}dd{margin:0;overflow-wrap:anywhere}
 .two{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:32px;align-items:start}.two h3{margin:0 0 6px}.two ul{margin:0 0 16px;padding-left:20px}
@@ -93,7 +96,7 @@ svg text{fill:var(--soft);font:13px system-ui,sans-serif}
 .finding{background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:20px 24px;margin:14px 0;break-inside:avoid}.finding ul{margin:10px 0;padding-left:20px}.finding li{overflow-wrap:anywhere}
 .soft{color:var(--soft);font-size:15px}.tag{color:var(--brass);font-weight:600;font-size:15px}
 table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top;overflow-wrap:anywhere}th{font-weight:600;color:var(--soft)}
-td.r-pass{color:var(--good)}td.r-fail,td.r-error{color:var(--bad);font-weight:600}td.r-skip{color:var(--soft)}
+td[class^=r-]{white-space:nowrap}td.r-pass{color:var(--good)}td.r-fail,td.r-error{color:var(--bad);font-weight:600}td.r-skip{color:var(--soft)}
 summary{cursor:pointer;padding:8px 0;font-weight:600}pre{background:#1b2033;color:#ece7da;border-radius:6px;padding:14px 16px;overflow:auto;max-height:340px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 14px}
 .sign td{height:52px}footer{margin-top:48px;color:var(--soft);font-size:14px}a{color:inherit}
 @media(max-width:700px){dl{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:minmax(0,1fr)}.group{grid-template-columns:1fr;gap:4px}.verdict{padding:22px}h1{font-size:27px}}
@@ -141,6 +144,23 @@ def trend_html(past: list[PastRun], changes: Changes | None) -> str:
     return f'<div class="two"><div>{trend_svg(past)}</div><div>{text or "<p>Nothing changed since the last run.</p>"}</div></div>'
 
 
+def planted_html(run: Run) -> str:
+    if not run.planted:
+        return ""
+    rows = "".join(
+        f"<tr><td>{escape(p.name)}<div class=soft>{escape(p.on)}</div></td><td class='r-{'pass' if p.caught_by else 'fail'}'>{planted_result(p)}</td>"
+        f"<td>{escape('; '.join(p.caught_by[:4]))}</td></tr>"
+        for p in run.planted
+    )
+    return f"<h2>Planted failures</h2><table><thead><tr><th>Failure</th><th>Result</th><th>Checks that noticed</th></tr></thead><tbody>{rows}</tbody></table>"
+
+
+def planted_result(planted) -> str:
+    if planted.caught_by:
+        return "Caught"
+    return "Missed" if planted.used else "Never came up"
+
+
 def exchange_html(exchange) -> str:
     answer = f"Status {exchange.status}" if exchange.status else f"No answer: {exchange.error}"
     tried = f", after {exchange.attempts} attempts" if exchange.attempts > 1 else ""
@@ -177,6 +197,7 @@ def render_html(run: Run, past: list[PastRun], changes: Changes | None, surprise
     cover = "".join(
         f"<tr><td>{escape(name)}</td><td>{', '.join(seen) or 'none'}</td><td>{', '.join(missing) or 'none'}</td></tr>" for name, seen, missing in coverage(run)
     )
+    open_ended = f"<p>Schemas that refer to themselves were only checked one level deep: {escape(', '.join(sorted(run.contract.unchecked)))}.</p>" if run.contract.unchecked else ""
     extra = "".join(f"<li>{escape(name)}: {escape(', '.join(sorted(fields)))}</li>" for name, fields in run.contract.extra_fields.items())
     log = "".join(
         f"<tr><td>{i}</td><td>{escape(e.method)} {escape(e.path)}</td><td>{e.status or escape(e.error)}</td><td>{e.elapsed_ms} ms</td><td>{e.attempts}</td></tr>"
@@ -189,20 +210,21 @@ def render_html(run: Run, past: list[PastRun], changes: Changes | None, surprise
     today = run.started.strftime("%d %B %Y")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(run.verdict)}: {escape(run.target.name)}, CRS certification report</title><style>{CSS}</style></head><body><main>
-<header><b aria-hidden="true">PS</b><h1>CRS certification report</h1></header>
+<title>{escape(run.verdict)}: {escape(run.target.name)}, {escape(run.target.title)}</title><style>{CSS}</style></head><body><main>
+<header><b aria-hidden="true">PS</b><h1>{escape(run.target.title)}</h1></header>
 <section class="verdict {run.verdict.split()[0]}"><strong>{run.verdict}</strong><p>{escape(headline(run, surprises))}</p></section>
-<dl>{fact_list}</dl>{left}
+<dl>{fact_list}</dl>{left}{planted_html(run)}
 <h2>Results by area</h2><div class="groups">{"".join(groups)}</div>
-<h2>Progress</h2>{trend_html(past, changes)}
+{"" if run.planted else "<h2>Progress</h2>" + trend_html(past, changes)}
 {"<h2>What needs fixing</h2>" + "".join(findings) if findings else ""}
 <h2>Every check</h2>{"".join(tables)}
 <h2>How much of the contract was exercised</h2><p>Every response was compared with the contract. The last column shows documented answers that never came up.</p>
 <table><thead><tr><th>Endpoint</th><th>Answers seen</th><th>Never seen</th></tr></thead><tbody>{cover}</tbody></table>
 {"<p>Fields the contract doesn't mention:</p><ul>" + extra + "</ul>" if extra else ""}
+{open_ended}
 <section class="log"><h2>Request log</h2><details><summary>Show all {len(run.exchanges)} requests</summary><table><thead><tr><th>#</th><th>Request</th><th>Status</th><th>Time</th><th>Attempts</th></tr></thead><tbody>{log}</tbody></table></details></section>
 <h2>Sign-off</h2><table class="sign"><thead><tr><th>Role</th><th>Name</th><th>Signature</th><th>Date</th></tr></thead><tbody>
-<tr><td>Certification engineer</td><td></td><td></td><td></td></tr><tr><td>Partner representative</td><td></td><td></td><td></td></tr></tbody></table>
+<tr><td>Certification engineer</td><td>{escape(run.target.prepared_by)}</td><td></td><td></td></tr><tr><td>Partner representative</td><td></td><td></td><td></td></tr></tbody></table>
 <footer>Generated on {today} by the <a href="https://github.com/PakshalShah30/crs-certification-harness">CRS Certification Harness</a> from recorded requests and responses. Credentials are hidden.</footer>
 </main></body></html>
 """
@@ -216,8 +238,11 @@ def cell(text: str) -> str:
 
 
 def render_markdown(run: Run, past: list[PastRun], changes: Changes | None, surprises: list[Check]) -> str:
-    lines = ["# CRS certification report", "", f"**{run.verdict}.** {headline(run, surprises)}", ""]
+    lines = [f"# {cell(run.target.title)}", "", f"**{run.verdict}.** {headline(run, surprises)}", ""]
     lines += [f"- **{k}:** {cell(v)}" for k, v in facts(run)]
+    if run.planted:
+        lines += ["", "## Planted failures", "", "| Failure | Result | Checks that noticed |", "|---|---|---|"]
+        lines += [f"| {cell(p.name)} | {planted_result(p)} | {cell('; '.join(p.caught_by[:4]))} |" for p in run.planted]
     lines += ["", "## Results by area", "", "| Area | Passed | Failed | Not tested |", "|---|---|---|---|"]
     for category in CATEGORIES:
         checks = [c for c in run.checks if c.category == category]
@@ -241,19 +266,26 @@ def render_markdown(run: Run, past: list[PastRun], changes: Changes | None, surp
 
 
 def as_data(run: Run, changes: Changes | None) -> dict:
-    return {
+    result = {
         "target": run.target.name,
+        "address": run.client.base_url if not run.target.mock else "bundled API",
         "started": run.started.isoformat(timespec="seconds"),
         "verdict": run.verdict,
+        "full_run": run.full,
         "pass_rate": round(run.pass_rate, 1),
+        "requests": len(run.exchanges),
+        "contract": run.contract.title,
         "contract_version": run.contract.version,
         "engine": run.engine,
+        "prepared_by": run.target.prepared_by,
+        "planted": [{"name": p.name, "result": planted_result(p), "caught_by": p.caught_by} for p in run.planted],
         "changes": vars(changes) if changes else None,
         "left_behind": run.left_behind,
         "checks": [
             {k: getattr(c, k) for k in ("id", "name", "category", "status", "problems", "note", "assertions", "defects")} for c in run.checks
         ],
     }
+    return result | {"fingerprint": fingerprint(result)}
 
 
 def write(run: Run, folder: Path, past: list[PastRun], changes: Changes | None, surprises: list[Check]) -> Path:

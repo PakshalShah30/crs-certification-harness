@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "crs-certification-harness"
+description = "Certify an API against its OpenAPI contract, with extra checks for hotel booking systems."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Pakshal Shah" }]
+requires-python = ">=3.10"
+dynamic = ["version"]
+dependencies = [
+  "requests>=2.32,<3",
+  "PyYAML>=6,<7",
+  "Jinja2>=3.1.6,<4",
+  "openapi-schema-validator>=0.9,<0.10",
+  "openapi-spec-validator>=0.9,<0.10",
+  "rfc3339-validator>=0.1.4,<0.2",
+  # The bundled API
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.34,<1",
+  "pydantic>=2.10,<3",
+  "email-validator>=2.2,<3",
+]
+
+[project.urls]
+Homepage = "https://github.com/PakshalShah30/crs-certification-harness"
+
+[project.scripts]
+crs-harness = "crs_harness.__main__:main"
+
+[tool.hatch.version]
+path = "crs_harness/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["crs_harness", "mock_crs"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"spec" = "crs_harness/builtin/spec"
+"templates" = "crs_harness/builtin/templates"
+"collection" = "crs_harness/builtin/collection"
+"targets/bundled-mock.yaml" = "crs_harness/builtin/targets/bundled-mock.yaml"
+"targets/partner-template.yaml" = "crs_harness/builtin/targets/partner-template.yaml"
+"starter" = "crs_harness/builtin/starter"

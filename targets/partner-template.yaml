@@ -1,6 +1,6 @@
 # Copy this file, fill it in, then check it without sending anything:
 #
-#   python -m harness check --target targets/my-partner.yaml
+#   crs-harness check --target targets/my-partner.yaml
 #
 # Never put a password or key in this file. Name the environment variable that
 # holds it instead. Use a test system: the harness refuses to run against one
@@ -8,6 +8,7 @@
 name: Example partner staging
 base_url: https://staging.partner.example/crs/v1
 environment: staging
+title: CRS certification report
 
 # Both start off, which limits the run to reading. Turn them on once the partner
 # agrees. allow_load covers simultaneous bookings and a short burst of requests.

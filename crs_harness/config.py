@@ -13,7 +13,10 @@ from urllib.parse import urlparse
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
+PACKAGE = Path(__file__).resolve().parent
+# The spec, collection and starter files sit beside the code in a checkout, and
+# inside the package once it has been installed.
+ROOT = PACKAGE.parent if (PACKAGE.parent / "spec").is_dir() else PACKAGE / "builtin"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -110,7 +113,15 @@ class Target:
     name: str
     base_url: str = ""
     environment: str = "staging"
-    spec: str = "spec/crs-openapi.yaml"
+    spec: str = ""  # a file beside the target file, or an address; the CRS contract if empty
+    health_path: str = "/health"
+    checks: str = ""  # a file with your own checks
+    certificate: str = ""  # your own certificate template
+    title: str = "API certification report"
+    prepared_by: str = ""
+    params: dict = field(default_factory=dict)  # values for path and query parameters
+    examples: dict = field(default_factory=dict)  # a valid body for each "POST /path"
+    undocumented_ok: list = field(default_factory=list)  # statuses the contract may leave out
     allow_writes: bool = False
     allow_load: bool = False
     timeout: float = 10.0
@@ -125,6 +136,7 @@ class Target:
     fuzz: Fuzz = field(default_factory=Fuzz)
     mock: Mock | None = None
     known_defects: dict = field(default_factory=dict)
+    folder: Path = ROOT  # where the target file is; other files are found from here
 
     @property
     def slug(self) -> str:
@@ -134,9 +146,14 @@ class Target:
     def is_local(self) -> bool:
         return urlparse(self.base_url).hostname in LOCAL_HOSTS
 
+    def find(self, name: str) -> Path:
+        return self.folder / Path(name).expanduser()
+
     @property
-    def spec_path(self) -> Path:
-        return ROOT / self.spec
+    def spec_source(self) -> str | Path:
+        if not self.spec:
+            return ROOT / "spec" / "crs-openapi.yaml"
+        return self.spec if self.spec.startswith(("https://", "http://")) else self.find(self.spec)
 
     def problems(self) -> list[str]:
         found = []
@@ -148,11 +165,9 @@ class Target:
                 found.append("base_url must use https, because credentials are sent with every request")
         if self.environment.lower() in ("production", "prod", "live"):
             found.append("this harness creates and cancels bookings, so it won't run against production")
-        for label in ("property_id", "rate_id", "room_type"):
-            if not getattr(self.data, label):
-                found.append(f"data.{label} is required: pick a record that is safe to book")
-        if not self.spec_path.is_file():
-            found.append(f"spec file not found: {self.spec}")
+        for label, source in (("spec", self.spec_source), ("checks", self.checks), ("certificate", self.certificate)):
+            if source and not str(source).startswith("http") and not self.find(str(source)).is_file():
+                found.append(f"{label} file not found: {self.find(str(source))}")
         found += self.auth.problems("auth")
         if self.second_partner:
             found += self.second_partner.problems("second_partner")
@@ -170,8 +185,8 @@ SECTIONS = {
 def _build(cls, values, label: str):
     if not isinstance(values, dict):
         raise ConfigError(f"{label} should be a group of settings, not {values!r}")
-    known = {f.name for f in fields(cls)}
-    unknown = sorted(set(values) - known)
+    known = {f.name for f in fields(cls) if f.name != "folder"}
+    unknown = sorted(set(values) - known - {"folder"})
     if unknown:
         raise ConfigError(f"unknown setting in {label}: {', '.join(unknown)}. Known settings: {', '.join(sorted(known))}")
     try:
@@ -195,4 +210,6 @@ def load_target(path: str | Path) -> Target:
             raw[name] = _build(cls, raw[name], name)
         else:
             raw.pop(name, None)
-    return _build(Target, raw, str(path))
+    if "folder" in raw:
+        raise ConfigError(f"unknown setting in {path}: folder")
+    return _build(Target, raw | {"folder": path.resolve().parent}, str(path))

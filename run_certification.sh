@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shortcut for `python -m harness run`. Extra options are passed along:
+# Shortcut for `python -m crs_harness run`. Extra options are passed along:
 #
 #   ./run_certification.sh
 #   ./run_certification.sh --target targets/my-partner.yaml --label "Release 2.4"
@@ -8,4 +8,4 @@
 # because it has nine deliberate defects.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-exec "${PYTHON_BIN:-python3}" -m harness run "$@"
+exec "${PYTHON_BIN:-python3}" -m crs_harness run "$@"

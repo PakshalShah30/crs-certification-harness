@@ -2,11 +2,11 @@ import json
 
 import pytest
 
-from harness.__main__ import DEFAULT_TARGET, main
-from harness.client import Exchange
-from harness.config import ROOT, ConfigError, load_target
-from harness.contract import Contract, ContractError
-from harness.suites.data import exact_total, invalid_values
+from crs_harness.__main__ import DEFAULT_TARGET, main
+from crs_harness.client import Exchange
+from crs_harness.config import ROOT, ConfigError, load_target
+from crs_harness.contract import Contract, ContractError
+from crs_harness.suites.data import exact_total, invalid_values
 
 PARTNER = """
 name: Example partner
@@ -32,13 +32,18 @@ def test_a_minimal_partner_file_is_enough_and_read_only(tmp_path):
     [
         (("https://", "http://"), "must use https"),
         (("name:", "environment: production\nname:"), "won't run against production"),
-        (("P1", "''"), "data.property_id is required"),
         (("name:", "auth: {type: api_key}\nname:"), "auth.key_env is required"),
         (("name:", "auth: {type: api_key, key_env: NOT_SET_ANYWHERE}\nname:"), "NOT_SET_ANYWHERE is not set"),
     ],
 )
 def test_unsafe_or_incomplete_files_are_refused(tmp_path, change, expected):
     assert expected in problems(tmp_path, PARTNER.replace(*change))
+
+
+def test_hotel_targets_need_a_room_to_book(tmp_path, capsys):
+    (tmp_path / "t.yaml").write_text(PARTNER.replace("rate_id: R1, ", ""))
+    assert main(["check", "--target", str(tmp_path / "t.yaml")]) == 2
+    assert "data.rate_id" in capsys.readouterr().err
 
 
 def test_typos_are_pointed_out(tmp_path):
@@ -57,7 +62,7 @@ def test_setup_mistakes_have_their_own_exit_code(tmp_path, capsys):
 
 
 def test_known_defects_point_at_checks_that_exist():
-    from harness.run import slug
+    from crs_harness.run import slug
 
     contract = Contract(ROOT / "spec/crs-openapi.yaml")
     from_contract = {f"contract.{slug(op.name + ' responses match the contract')}" for op in contract.operations}
@@ -67,7 +72,7 @@ def test_known_defects_point_at_checks_that_exist():
 
 def test_both_engines_use_the_same_check_names():
     collection = json.loads((ROOT / "collection/crs-certification.postman_collection.json").read_text())
-    source = (ROOT / "harness/suites/booking_flow.py").read_text()
+    source = (ROOT / "crs_harness/suites/booking_flow.py").read_text()
     names = [item["name"] for folder in collection["item"][1:] for item in folder["item"]]
     assert len(names) == 14
     assert [n for n in names if f'"{n}"' not in source] == []

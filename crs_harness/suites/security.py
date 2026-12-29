@@ -9,7 +9,6 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote
 
 import requests
 
@@ -32,13 +31,27 @@ def run(run: Run) -> None:
         if target.auth.type == "none":
             raise Skip("this target has no sign-in configured")
 
+    # The simplest endpoint that needs credentials, for checks that need just one.
+    readable = [(op, run.address(op)) for op in protected if op.method == "GET"]
+    probe = min(((a[0], a[1]) for op, a in readable if not a[2]), key=lambda a: (len(a[1]), len(a[0])), default=None)
+
+    def need_probe():
+        need_auth()
+        if probe is None:
+            raise Skip("no protected endpoint can be read without parameters; add params to the target file")
+
     def try_everything(c, auth, description):
         """Call each protected endpoint with the given credentials."""
-        for op in protected:
-            path = op.path.replace("{reservation_id}", target.data.unknown_reservation_id)
+        tested = [op for op in protected if op.method == "GET" or target.allow_writes]
+        if not tested:
+            raise Skip("no endpoint in the contract asks for credentials")
+        if len(tested) < len(protected):
+            c.note = "reading only, because allow_writes is off"
+        for op in tested:
+            path, query, _ = run.address(op)
             # The body is deliberately empty, so a missing check can't make a booking.
             body = {} if op.request_schema else None
-            r = send(op.method, path, json_body=body, auth=auth)
+            r = send(op.method, path, params=query, json_body=body, auth=auth)
             c.expect(r.status == 401, f"{op.name} with {description}: expected 401, got {r.status or r.error}")
 
     with run.check(SECURITY, "Every endpoint needs credentials", "The list comes from the contract, so new endpoints are covered too.") as c:
@@ -52,29 +65,31 @@ def run(run: Run) -> None:
         try_everything(c, {header: fake}, "made-up credentials")
 
     with run.check(SECURITY, "An altered token is refused", "Changing one character must break the token's signature.") as c:
-        need_auth()
+        need_probe()
         if target.auth.type not in ("oauth2", "bearer"):
             raise Skip("this target doesn't use tokens")
         token = client.main.headers()["Authorization"].removeprefix("Bearer ")
         spot = len(token) - 10
         altered = token[:spot] + ("A" if token[spot] != "A" else "B") + token[spot + 1 :]
         client.secrets.add(altered)
-        r = send("GET", "/properties", auth={"Authorization": f"Bearer {altered}"})
+        r = send("GET", probe[0], params=probe[1], auth={"Authorization": f"Bearer {altered}"})
         c.expect(r.status == 401, f"expected 401, but {r.summary}")
 
     with run.check(SECURITY, "An expired token is refused", "Otherwise a leaked token works for ever.") as c:
-        need_auth()
+        need_probe()
         token = os.environ.get(target.expired_token_env, "") if target.expired_token_env else ""
         if target.mock:
             token = requests.post(client.base_url + "/_test/expired-token", timeout=5).json()["access_token"]
         if not token:
             raise Skip("no expired token was supplied (expired_token_env)")
         client.secrets.add(token)
-        r = send("GET", "/properties", auth={"Authorization": f"Bearer {token}"})
+        r = send("GET", probe[0], params=probe[1], auth={"Authorization": f"Bearer {token}"})
         c.expect(r.status == 401, f"expected 401, but {r.summary}")
 
     with run.check(SECURITY, "One partner can't see another's bookings") as c:
         need_auth()
+        if not run.contract.is_crs:
+            raise Skip("write this one yourself in your checks file, with auth: other in a step")
         run.need_writes()
         if client.other is None:
             raise Skip("no second_partner is set for this target")
@@ -88,12 +103,21 @@ def run(run: Run) -> None:
         c.expect(send("GET", path).get("status") == "confirmed", "another partner could cancel the booking")
 
     with run.check(SECURITY, "Hostile text is handled safely", "It should be refused or stored as plain text. It should never cause a crash or show how the system is built.") as c:
+        places = [
+            (op, p["name"])
+            for op in run.contract.operations
+            if op.method == "GET"
+            for p in op.parameters
+            if p.get("schema", {}).get("type") == "string" and not p["schema"].get("format")
+        ][:5]
+        if not places and not (run.contract.is_crs and target.allow_writes):
+            raise Skip("no endpoint takes text in its address; write this one yourself for request bodies")
         for text in HOSTILE:
-            tries = [
-                ("in a property_id", send("GET", "/rates", params={"property_id": text})),
-                ("in a reservation id", send("GET", f"/reservations/{quote(text, safe='')}")),
-            ]
-            if target.allow_writes:
+            tries = []
+            for op, name in places:
+                path, query, _ = run.address(op, {name: text})
+                tries.append((f"as {name} in {op.name}", send("GET", path, params=query)))
+            if run.contract.is_crs and target.allow_writes:
                 r = send("POST", "/reservations", json_body=run.booking(offset=6, guest_name=text))
                 tries.append(("in a guest name", r))
                 if r.status == 201:
@@ -103,12 +127,17 @@ def run(run: Run) -> None:
                 c.expect(not LEAKS.search(r.response_body), f"{text!r} {where}: the answer gives away internal details")
 
     with run.check(SECURITY, "Too many requests are slowed down politely", "A 429 should say how long to wait, and service should come back afterwards.") as c:
-        run.need_load()
+        if not target.allow_load:
+            raise Skip("allow_load is off for this target")
         if target.rate_limit is None:
             raise Skip("no rate_limit is set for this target")
+        everything = [run.address(op) for op in run.contract.operations if op.method == "GET"]
+        address = probe or min(((a[0], a[1]) for a in everything if not a[2]), key=lambda a: len(a[1]), default=None)
+        if address is None:
+            raise Skip("no endpoint can be read without parameters; add params to the target file")
         burst = target.rate_limit.burst
         with ThreadPoolExecutor(16) as pool:
-            results = list(pool.map(lambda _: send("GET", "/properties", retry=False, pace=False), range(burst)))
+            results = list(pool.map(lambda _: send("GET", address[0], params=address[1], retry=False, pace=False), range(burst)))
         slowed = [r for r in results if r.status == 429]
         others = sorted({str(r.status or r.error) for r in results if r.status not in (200, 429)})
         c.expect(slowed, f"{burst} requests at once were all accepted, so no limit was reached")
@@ -116,5 +145,5 @@ def run(run: Run) -> None:
         waits = [next((v for k, v in r.response_headers.items() if k.lower() == "retry-after"), None) for r in slowed]
         c.expect(all(waits), "429 responses don't include Retry-After, so partners can't tell when to try again")
         time.sleep(min(max([int(w) for w in waits if w and w.isdigit()] or [1]), target.retry.max_delay) + 0.1)
-        c.expect(send("GET", "/properties").status == 200, "requests still failed after waiting")
+        c.expect(send("GET", address[0], params=address[1]).status == 200, "requests still failed after waiting")
         c.note = f"{burst} requests, {len(slowed)} slowed down"
