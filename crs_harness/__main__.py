@@ -170,6 +170,9 @@ def issue_certificate(result: Path, template: Path | None, out: Path) -> bool:
     """Write the certificate, or remove an old one that no longer applies."""
     try:
         html = certificate.render(json.loads(result.read_text(encoding="utf-8")), template)
+    except ConfigError:
+        out.unlink(missing_ok=True)  # it was for an earlier run
+        raise
     except certificate.NotEarned as reason:
         out.unlink(missing_ok=True)
         print(f"No certificate, because {reason}.")

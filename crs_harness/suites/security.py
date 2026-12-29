@@ -86,7 +86,8 @@ def run(run: Run) -> None:
         r = send("GET", probe[0], params=probe[1], auth={"Authorization": f"Bearer {token}"})
         c.expect(r.status == 401, f"expected 401, but {r.summary}")
 
-    with run.check(SECURITY, "One partner can't see another's bookings") as c:
+    title = "One partner can't see another's bookings" if run.contract.is_crs else "One account can't see another's records"
+    with run.check(SECURITY, title) as c:
         need_auth()
         if not run.contract.is_crs:
             raise Skip("write this one yourself in your checks file, with auth: other in a step")

@@ -132,6 +132,7 @@ def test_the_certificate_uses_your_html_and_only_for_a_pass(project, capsys):
     Path("mine.html").write_text("{{ sistem }}")
     assert main(["certificate", "--template", "mine.html"]) == 2
     assert "Available: address, areas" in capsys.readouterr().err
+    assert not (project / "reports/shop/certificate.html").exists(), "an old certificate must not linger"
     assert main(["certificate", "--template", "mine.html", "--out", "mine.html"]) == 2
 
     saved.write_text(saved.read_text().replace('"target": "Shop"', '"target": "Another shop"'))
