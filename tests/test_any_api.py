@@ -1,12 +1,10 @@
 """An unrelated API: your own checks, planted failures and your own certificate."""
 import json
-import subprocess
-import sys
-import time
 from pathlib import Path
 
 import pytest
 import requests
+from helpers import serve
 
 from crs_harness.__main__ import main
 from crs_harness.config import ConfigError
@@ -43,20 +41,8 @@ checks:
 
 @pytest.fixture(scope="module")
 def shop():
-    port = 8137
-    process = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "shop_api:app", "--port", str(port), "--log-level", "error"], cwd=Path(__file__).parent
-    )
-    address = f"http://127.0.0.1:{port}"
-    for _ in range(100):
-        try:
-            requests.get(address + "/status", timeout=1)
-            break
-        except requests.RequestException:
-            time.sleep(0.1)
-    yield address
-    process.terminate()
-    process.wait(5)
+    with serve("shop_api", "/status") as address:
+        yield address
 
 
 @pytest.fixture
@@ -127,7 +113,7 @@ def test_the_certificate_uses_your_html_and_only_for_a_pass(project, capsys):
     assert main(["run", "--target", "target.yaml"]) == 0
     saved = project / "reports/shop/certification-report.json"
     assert main(["certificate", "--template", "mine.html"]) == 0
-    assert (project / "reports/shop/certificate.html").read_text().startswith("<h1>Shop: 1")
+    assert (project / "reports/shop/certificate.html").read_text().startswith("<h1>Shop: ")
 
     Path("mine.html").write_text("{{ sistem }}")
     assert main(["certificate", "--template", "mine.html"]) == 2

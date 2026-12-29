@@ -1,12 +1,12 @@
 # CRS certification report
 
-**FAIL.** 13 of 43 checks failed. Every failure matches a defect this API is known to have.
+**FAIL.** 13 of 49 checks failed. Every failure matches a defect this API is known to have.
 
 - **System tested:** Bundled mock CRS
 - **Address:** Started by the harness on this computer
-- **Date:** 29 December 2026, 05:51 UTC
+- **Date:** 29 December 2026, 19:01 UTC
 - **Contract:** CRS Certification API, version 1.1.0
-- **Requests:** 415, in 13 seconds
+- **Requests:** 440, in 13 seconds
 - **Checks run by:** Python, with Newman for the booking flow
 
 ## Results by area
@@ -17,7 +17,7 @@
 | Contract | 5 | 3 | 0 |
 | Data | 10 | 2 | 0 |
 | Concurrency | 1 | 1 | 0 |
-| Security | 3 | 4 | 0 |
+| Security | 9 | 4 | 0 |
 
 ## What needs fixing
 
@@ -38,7 +38,7 @@
 
 ### GET /properties responses match the contract
 
-- status 429 must include a Retry-After header (114 of 156 responses)
+- status 429 must include a Retry-After header (114 of 158 responses)
 - Known defect CRS-DEFECT-7: Rate-limited answers don't say when to try again
 
 ### GET /reservations/{reservation_id} responses match the contract
@@ -48,14 +48,14 @@
 
 ### PUT /reservations/{reservation_id} responses match the contract
 
-- status 200: 'property_id' is a required property (1 of 6 responses)
-- status 200: 'rate_id' is a required property (1 of 6 responses)
-- status 200: 'room_type' is a required property (1 of 6 responses)
-- status 200: 'checkin' is a required property (1 of 6 responses)
-- status 200: 'checkout' is a required property (1 of 6 responses)
-- status 200: 'guest_name' is a required property (1 of 6 responses)
-- status 200: 'guest_email' is a required property (1 of 6 responses)
-- status 200: 'guests' is a required property (1 of 6 responses)
+- status 200: 'property_id' is a required property (1 of 9 responses)
+- status 200: 'rate_id' is a required property (1 of 9 responses)
+- status 200: 'room_type' is a required property (1 of 9 responses)
+- status 200: 'checkin' is a required property (1 of 9 responses)
+- status 200: 'checkout' is a required property (1 of 9 responses)
+- status 200: 'guest_name' is a required property (1 of 9 responses)
+- status 200: 'guest_email' is a required property (1 of 9 responses)
+- status 200: 'guests' is a required property (1 of 9 responses)
 - Known defect CRS-DEFECT-2: Updating an unknown booking returns 200 instead of 404
 
 ### Every rate books in its own currency
@@ -119,13 +119,13 @@
 | Booking flow | DELETE /reservations/{id} - cancel valid reservation | Passed |  |
 | Booking flow | DELETE /reservations/{id} - unknown id returns 404 | Passed |  |
 | Contract | GET /health responses match the contract | Passed | 2 responses |
-| Contract | GET /properties responses match the contract | Failed | 156 responses |
+| Contract | GET /properties responses match the contract | Failed | 158 responses |
 | Contract | GET /rates responses match the contract | Passed | 10 responses |
 | Contract | GET /availability responses match the contract | Passed | 12 responses |
-| Contract | POST /reservations responses match the contract | Passed | 103 responses |
+| Contract | POST /reservations responses match the contract | Passed | 107 responses |
 | Contract | GET /reservations/{reservation_id} responses match the contract | Failed | 46 responses |
-| Contract | PUT /reservations/{reservation_id} responses match the contract | Failed | 6 responses |
-| Contract | DELETE /reservations/{reservation_id} responses match the contract | Passed | 80 responses |
+| Contract | PUT /reservations/{reservation_id} responses match the contract | Failed | 9 responses |
+| Contract | DELETE /reservations/{reservation_id} responses match the contract | Passed | 81 responses |
 | Data | Every rate books in its own currency | Failed | 7 rates, 4 properties, EUR, JPY, USD |
 | Data | Totals are exact in every currency | Passed |  |
 | Data | Changing the dates updates nights and total | Passed |  |
@@ -147,16 +147,37 @@
 | Security | One partner can't see another's bookings | Failed |  |
 | Security | Hostile text is handled safely | Failed |  |
 | Security | Too many requests are slowed down politely | Failed | 150 requests, 114 slowed down |
+| Security | Broken requests are refused cleanly | Passed |  |
+| Security | Methods outside the contract are refused | Passed |  |
+| Security | Fields callers shouldn't set are ignored | Passed |  |
+| Security | Other websites can't read private answers | Passed |  |
+| Security | Private files aren't exposed | Passed |  |
+| Security | Answers don't contain secrets | Passed | 434 answers |
+
+## Security, and what still needs a person
+
+| Risk (OWASP API Security Top 10, 2023) | Checks here | Still for a person |
+|---|---|---|
+| API1: Seeing someone else's records | 1 failed | Records with no address of their own, and ones shared in unusual ways |
+| API2: Weak sign-in | 1 failed | Password guessing, password resets and account recovery |
+| API3: Seeing or setting fields you shouldn't | 2 passed | Fields that are private in your business but have ordinary names |
+| API4: No limits on use | 1 failed | What a sustained attack from many places would do |
+| API5: Using functions meant for others | Not tested | Whether every role can do only what it should |
+| API6: Abusing a normal process | Not tested | Buying up stock, mass bookings or fake sign-ups. Only someone who knows the business can judge |
+| API7: Making the server fetch private addresses | Not tested | Redirects and unusual ways to write an address |
+| API8: Unsafe settings | 1 failed | Servers, cloud accounts and networks behind the API |
+| API9: Forgotten versions and pages | 2 passed | Old versions and test systems at other addresses |
+| API10: Trusting other companies' APIs | Not tested | How the API treats bad data from the services it calls |
 
 ## Contract coverage
 
 | Endpoint | Answers seen | Never seen |
 |---|---|---|
 | GET /health | 200 (2) | none |
-| GET /properties | 200 (39), 401 (3), 429 (114) | none |
+| GET /properties | 200 (41), 401 (3), 429 (114) | none |
 | GET /rates | 200 (2), 401 (2), 404 (6) | 429 |
 | GET /availability | 200 (4), 401 (2), 404 (5), 422 (1) | 429 |
-| POST /reservations | 201 (77), 401 (2), 422 (24) | 404, 409, 429 |
+| POST /reservations | 201 (78), 401 (2), 422 (27) | 404, 409, 429 |
 | GET /reservations/{reservation_id} | 200 (39), 401 (2), 404 (3), 500 (2) | 429 |
-| PUT /reservations/{reservation_id} | 200 (4), 401 (2) | 404, 409, 422, 429 |
-| DELETE /reservations/{reservation_id} | 200 (77), 401 (2), 404 (1) | 429 |
+| PUT /reservations/{reservation_id} | 200 (4), 401 (2), 422 (3) | 404, 409, 429 |
+| DELETE /reservations/{reservation_id} | 200 (78), 401 (2), 404 (1) | 429 |

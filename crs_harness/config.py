@@ -26,7 +26,7 @@ class ConfigError(Exception):
 
 @dataclass
 class Auth:
-    type: str = "none"  # none | api_key | bearer | oauth2
+    type: str = "none"  # one of NEEDS
     header: str = "X-API-Key"
     key_env: str = ""
     token_env: str = ""
@@ -35,12 +35,24 @@ class Auth:
     client_secret_env: str = ""
     scope: str = ""
     send_as: str = "body"  # body | basic
+    username_env: str = ""
+    password_env: str = ""
+    digest: bool = True  # wsse: send a digest of the password, not the password
+    # For the kinds that need a person
+    authorize_url: str = ""
+    device_url: str = ""
+    redirect_url: str = "http://localhost:8765/callback"
+    account: str = ""  # any name, to keep two people's sign-ins apart
 
     NEEDS = {
         "none": [],
         "api_key": ["key_env"],
         "bearer": ["token_env"],
         "oauth2": ["token_url", "client_id_env", "client_secret_env"],
+        "basic": ["username_env", "password_env"],
+        "wsse": ["username_env", "password_env"],
+        "browser": ["authorize_url", "token_url", "client_id_env"],
+        "device": ["device_url", "token_url", "client_id_env"],
     }
 
     def problems(self, label: str) -> list[str]:
@@ -51,8 +63,17 @@ class Auth:
             name = getattr(self, key)
             if key.endswith("_env") and name and not os.environ.get(name):
                 found.append(f"environment variable {name} is not set ({label}.{key})")
+        if self.type in ("browser", "device") and self.client_secret_env and not os.environ.get(self.client_secret_env):
+            found.append(f"environment variable {self.client_secret_env} is not set ({label}.client_secret_env)")
         if self.send_as not in ("body", "basic"):
             found.append(f"{label}.send_as must be body or basic")
+        for key in ("token_url", "authorize_url", "device_url"):
+            url = urlparse(getattr(self, key))
+            if url.scheme and url.scheme != "https" and url.hostname not in LOCAL_HOSTS:
+                found.append(f"{label}.{key} must use https")
+        back = urlparse(self.redirect_url)
+        if back.scheme != "http" or back.hostname not in LOCAL_HOSTS:
+            found.append(f"{label}.redirect_url must be on this computer, such as http://localhost:8765/callback")
         return found
 
 
@@ -114,6 +135,15 @@ class Target:
     base_url: str = ""
     environment: str = "staging"
     spec: str = ""  # a file beside the target file, or an address; the CRS contract if empty
+    kind: str = ""  # rest, graphql or soap; worked out from the spec if empty
+    endpoint: str = ""  # graphql and soap: where requests go, if not the usual place
+    port: str = ""  # soap: which port of the WSDL to use, if it has several
+    reads: list = field(default_factory=list)  # soap: operations that only read
+    public: list = field(default_factory=list)  # operations that need no sign-in, where the contract doesn't say
+    admin_only: list = field(default_factory=list)  # endpoints the second account must not be able to use
+    shared: list = field(default_factory=list)  # records every account may see, such as /categories
+    accepted: dict = field(default_factory=dict)  # checks you accept the result of, and why
+    upload_limit_mb: float | None = None
     health_path: str = "/health"
     checks: str = ""  # a file with your own checks
     certificate: str = ""  # your own certificate template
@@ -153,6 +183,8 @@ class Target:
     def spec_source(self) -> str | Path:
         if not self.spec:
             return ROOT / "spec" / "crs-openapi.yaml"
+        if self.spec == "introspection":
+            return self.spec
         return self.spec if self.spec.startswith(("https://", "http://")) else self.find(self.spec)
 
     def problems(self) -> list[str]:
@@ -160,14 +192,18 @@ class Target:
         url = urlparse(self.base_url)
         if not self.mock:
             if url.scheme not in ("http", "https") or not url.hostname:
-                found.append("base_url must be a full address, such as https://staging.partner.com/crs/v1")
+                found.append("base_url must be a full address, such as https://staging.partner.example/crs/v1")
             elif url.scheme == "http" and not self.is_local:
                 found.append("base_url must use https, because credentials are sent with every request")
         if self.environment.lower() in ("production", "prod", "live"):
             found.append("this harness creates and cancels bookings, so it won't run against production")
         for label, source in (("spec", self.spec_source), ("checks", self.checks), ("certificate", self.certificate)):
-            if source and not str(source).startswith("http") and not self.find(str(source)).is_file():
+            if source and str(source) != "introspection" and not str(source).startswith("http") and not self.find(str(source)).is_file():
                 found.append(f"{label} file not found: {self.find(str(source))}")
+        if self.kind not in ("", "rest", "graphql", "soap"):
+            found.append("kind must be rest, graphql or soap")
+        if not all(isinstance(reason, str) and reason for reason in self.accepted.values()):
+            found.append("every check under accepted needs a reason")
         found += self.auth.problems("auth")
         if self.second_partner:
             found += self.second_partner.problems("second_partner")

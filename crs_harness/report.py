@@ -33,7 +33,9 @@ def as_curl(exchange) -> str:
         parts.append('-H "Authorization: Bearer $TOKEN"')
     elif "x-api-key" in names:
         parts.append('-H "X-API-Key: $API_KEY"')
-    if exchange.request_body:
+    if exchange.request_args:
+        parts.append(exchange.request_args)
+    elif exchange.request_body:
         parts += ["-H 'Content-Type: application/json'", "-d", shlex.quote(exchange.request_body)]
     return " ".join(parts)
 
@@ -80,9 +82,35 @@ def coverage(run: Run) -> list[tuple[str, list[str], list[str]]]:
 
 # -- HTML ------------------------------------------------------------------
 
+OWASP = [
+    ("API1", "Seeing someone else's records", "Records with no address of their own, and ones shared in unusual ways"),
+    ("API2", "Weak sign-in", "Password guessing, password resets and account recovery"),
+    ("API3", "Seeing or setting fields you shouldn't", "Fields that are private in your business but have ordinary names"),
+    ("API4", "No limits on use", "What a sustained attack from many places would do"),
+    ("API5", "Using functions meant for others", "Whether every role can do only what it should"),
+    ("API6", "Abusing a normal process", "Buying up stock, mass bookings or fake sign-ups. Only someone who knows the business can judge"),
+    ("API7", "Making the server fetch private addresses", "Redirects and unusual ways to write an address"),
+    ("API8", "Unsafe settings", "Servers, cloud accounts and networks behind the API"),
+    ("API9", "Forgotten versions and pages", "Old versions and test systems at other addresses"),
+    ("API10", "Trusting other companies' APIs", "How the API treats bad data from the services it calls"),
+]
+
+
+def owasp_rows(run: Run) -> list[tuple[str, str, str]]:
+    """What was looked at for each of the OWASP API Security Top 10 (2023), and what wasn't."""
+    rows = []
+    for code, title, left in OWASP:
+        checks = [c for c in run.checks if c.owasp == code]
+        failed = sum(c.status in ("fail", "error") for c in checks)
+        passed = sum(c.status == "pass" for c in checks)
+        found = f"{failed} failed" if failed else f"{passed} passed" if passed else "Not tested"
+        rows.append((f"{code}: {title}", found, left))
+    return rows
+
+
 CSS = """
 :root{--paper:#faf7f0;--card:#fffdf8;--ink:#1f2a44;--soft:#545e78;--rule:#ddd6c6;--brass:#855a18;--bad:#a5281b;--good:#1f6b45}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+*{box-sizing:border-box}body{overflow-wrap:anywhere;margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
 main{max-width:980px;margin:auto;padding:40px 24px 80px}h1,h2,h3{font-family:Georgia,"Times New Roman",serif;font-weight:500;line-height:1.2;margin:0;overflow-wrap:anywhere}
 h1{font-size:34px}h2{font-size:26px;margin:56px 0 16px;padding-top:20px;border-top:1px solid var(--rule)}h3{font-size:19px}p{margin:8px 0}
 header{display:flex;gap:16px;align-items:center;margin-bottom:32px}header b{width:44px;height:44px;border-radius:8px;background:var(--ink);color:var(--paper);display:grid;place-items:center;font-family:Georgia,serif}
@@ -96,7 +124,7 @@ svg text{fill:var(--soft);font:13px system-ui,sans-serif}
 .finding{background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:20px 24px;margin:14px 0;break-inside:avoid}.finding ul{margin:10px 0;padding-left:20px}.finding li{overflow-wrap:anywhere}
 .soft{color:var(--soft);font-size:15px}.tag{color:var(--brass);font-weight:600;font-size:15px}
 table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top;overflow-wrap:anywhere}th{font-weight:600;color:var(--soft)}
-td[class^=r-]{white-space:nowrap}td.r-pass{color:var(--good)}td.r-fail,td.r-error{color:var(--bad);font-weight:600}td.r-skip{color:var(--soft)}
+td[class^=r-],.tight{white-space:nowrap}td.r-pass{color:var(--good)}td.r-fail,td.r-error{color:var(--bad);font-weight:600}td.r-skip{color:var(--soft)}
 summary{cursor:pointer;padding:8px 0;font-weight:600}pre{background:#1b2033;color:#ece7da;border-radius:6px;padding:14px 16px;overflow:auto;max-height:340px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 14px}
 .sign td{height:52px}footer{margin-top:48px;color:var(--soft);font-size:14px}a{color:inherit}
 @media(max-width:700px){dl{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:minmax(0,1fr)}.group{grid-template-columns:1fr;gap:4px}.verdict{padding:22px}h1{font-size:27px}}
@@ -197,15 +225,22 @@ def render_html(run: Run, past: list[PastRun], changes: Changes | None, surprise
     cover = "".join(
         f"<tr><td>{escape(name)}</td><td>{', '.join(seen) or 'none'}</td><td>{', '.join(missing) or 'none'}</td></tr>" for name, seen, missing in coverage(run)
     )
-    open_ended = f"<p>Schemas that refer to themselves were only checked one level deep: {escape(', '.join(sorted(run.contract.unchecked)))}.</p>" if run.contract.unchecked else ""
+    open_ended = f"<p>{'Schemas that refer to themselves were only checked one level deep' if run.contract.kind == 'rest' else 'Not checked strictly'}: {escape(', '.join(sorted(run.contract.unchecked)))}.</p>" if run.contract.unchecked else ""
     extra = "".join(f"<li>{escape(name)}: {escape(', '.join(sorted(fields)))}</li>" for name, fields in run.contract.extra_fields.items())
     log = "".join(
-        f"<tr><td>{i}</td><td>{escape(e.method)} {escape(e.path)}</td><td>{e.status or escape(e.error)}</td><td>{e.elapsed_ms} ms</td><td>{e.attempts}</td></tr>"
+        f"<tr><td>{i}</td><td>{escape(e.operation or f'{e.method} {e.path}')}</td><td>{e.status or escape(e.error)}</td><td>{e.elapsed_ms} ms</td><td>{e.attempts}</td></tr>"
         for i, e in enumerate(run.exchanges, 1)
     )
     left = (
-        f'<p>These test bookings could not be cancelled and need cleaning up by hand: {escape(", ".join(run.left_behind))}.</p>' if run.left_behind else ""
+        f'<p>These test records could not be removed and need cleaning up by hand: {escape(", ".join(run.left_behind))}.</p>' if run.left_behind else ""
     )
+    owasp = "".join(f"<tr><td>{escape(risk)}</td><td class=tight>{found}</td><td>{escape(left)}</td></tr>" for risk, found, left in owasp_rows(run))
+    security = (
+        "<h2>Security, and what still needs a person</h2><p>These are the ten risks in the OWASP API Security Top 10 (2023). "
+        "The checks look for well-known mistakes. They don't replace a penetration test, where a person tries to break in.</p>"
+        f"<table><thead><tr><th>Risk</th><th class=tight>Checks here</th><th>Still for a person</th></tr></thead><tbody>{owasp}</tbody></table>"
+        if any(c.owasp for c in run.checks) else ""
+    )  # fmt: skip
     fact_list = "".join(f"<div><dt>{k}</dt><dd>{escape(v)}</dd></div>" for k, v in facts(run))
     today = run.started.strftime("%d %B %Y")
     return f"""<!doctype html>
@@ -222,6 +257,7 @@ def render_html(run: Run, past: list[PastRun], changes: Changes | None, surprise
 <table><thead><tr><th>Endpoint</th><th>Answers seen</th><th>Never seen</th></tr></thead><tbody>{cover}</tbody></table>
 {"<p>Fields the contract doesn't mention:</p><ul>" + extra + "</ul>" if extra else ""}
 {open_ended}
+{security}
 <section class="log"><h2>Request log</h2><details><summary>Show all {len(run.exchanges)} requests</summary><table><thead><tr><th>#</th><th>Request</th><th>Status</th><th>Time</th><th>Attempts</th></tr></thead><tbody>{log}</tbody></table></details></section>
 <h2>Sign-off</h2><table class="sign"><thead><tr><th>Role</th><th>Name</th><th>Signature</th><th>Date</th></tr></thead><tbody>
 <tr><td>Certification engineer</td><td>{escape(run.target.prepared_by)}</td><td></td><td></td></tr><tr><td>Partner representative</td><td></td><td></td><td></td></tr></tbody></table>
@@ -260,6 +296,9 @@ def render_markdown(run: Run, past: list[PastRun], changes: Changes | None, surp
             lines += [f"- Known defect {d}: {cell(run.target.known_defects[d]['title'])}" for d in c.defects]
     lines += ["", "## Every check", "", "| Area | Check | Result | Notes |", "|---|---|---|---|"]
     lines += [f"| {c.category} | {cell(c.name)} | {WORDS[c.status]} | {cell(c.note)} |" for c in run.checks]
+    if any(c.owasp for c in run.checks):
+        lines += ["", "## Security, and what still needs a person", "", "| Risk (OWASP API Security Top 10, 2023) | Checks here | Still for a person |", "|---|---|---|"]
+        lines += [f"| {cell(risk)} | {found} | {cell(left)} |" for risk, found, left in owasp_rows(run)]
     lines += ["", "## Contract coverage", "", "| Endpoint | Answers seen | Never seen |", "|---|---|---|"]
     lines += [f"| {name} | {', '.join(seen) or 'none'} | {', '.join(missing) or 'none'} |" for name, seen, missing in coverage(run)]
     return "\n".join(lines) + "\n"

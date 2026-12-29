@@ -2,6 +2,9 @@
 from ..run import DATA, ENDPOINTS, Run, Skip
 from .data import invalid_values
 
+# Everything in a form is text, so a number is a fair value for a text field.
+TEXT_ANYWAY = {"a number"}
+
 
 def run_reading(run: Run) -> None:
     """Call every endpoint that only reads. The contract suite judges the answers."""
@@ -24,19 +27,17 @@ def run_data(run: Run) -> None:
             continue
         with run.check(DATA, f"{op.name} refuses invalid values", "The values come from the rules in the contract.") as c:
             run.need_writes()
-            valid = run.target.examples.get(op.name) or op.example
-            if not isinstance(valid, dict):
-                raise Skip(f'add a valid body under examples, "{op.name}", in the target file to test this')
-            path, query, unknown = run.address(op)
-            if unknown:
-                raise Skip(f"set params.{unknown[0]} in the target file to test this")
             tried = 0
             for name, schema in rules.items():
-                attempts = [(f"{name} was {label}", valid | {name: value}) for label, value in invalid_values(schema)]
+                if name in op.files:
+                    continue  # the security checks look at files
+                valid = run.body_for(op)
+                wrong = [(label, value) for label, value in invalid_values(schema) if op.body_kind == "json" or label not in TEXT_ANYWAY]
+                attempts = [(f"{name} was {label}", valid | {name: value}) for label, value in wrong]
                 if name in op.request_schema.get("required", []):
                     attempts.append((f"{name} was missing", {k: v for k, v in valid.items() if k != name}))
                 for label, body in attempts:
-                    r = run.client.send(op.method, path, params=query, json_body=body)
+                    r = run.send_body(op, body)
                     c.expect(r.status and 400 <= r.status < 500, f"{label}, but it returned {r.status or r.error}")
                     tried += 1
             c.note = f"{tried} invalid bodies"

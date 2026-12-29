@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<definitions name="Weather" targetNamespace="urn:weather" xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:tns="urn:weather"
+  xmlns:t="urn:weather:types" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <types>
+    <xsd:schema targetNamespace="urn:weather" elementFormDefault="qualified">
+      <xsd:import namespace="urn:weather:types"/>
+      <xsd:element name="GetForecast"><xsd:complexType><xsd:sequence>
+        <xsd:element name="city"><xsd:simpleType><xsd:restriction base="xsd:string"><xsd:minLength value="1"/><xsd:maxLength value="40"/></xsd:restriction></xsd:simpleType></xsd:element>
+        <xsd:element name="day" type="xsd:date"/>
+      </xsd:sequence></xsd:complexType></xsd:element>
+      <xsd:element name="GetForecastResponse"><xsd:complexType><xsd:sequence>
+        <xsd:element name="city" type="xsd:string"/><xsd:element name="celsius" type="xsd:decimal"/><xsd:element name="sky" type="t:Sky"/>
+      </xsd:sequence></xsd:complexType></xsd:element>
+      <xsd:element name="SaveReport"><xsd:complexType><xsd:sequence><xsd:element name="text" type="xsd:string"/><xsd:element name="celsius" type="xsd:decimal"/></xsd:sequence></xsd:complexType></xsd:element>
+      <xsd:element name="SaveReportResponse"><xsd:complexType><xsd:sequence><xsd:element name="saved" type="xsd:boolean"/></xsd:sequence></xsd:complexType></xsd:element>
+    </xsd:schema>
+    <xsd:schema targetNamespace="urn:weather:types"><xsd:include schemaLocation="sky.xsd"/></xsd:schema>
+  </types>
+  <message name="ForecastIn"><part name="parameters" element="tns:GetForecast"/></message>
+  <message name="ForecastOut"><part name="parameters" element="tns:GetForecastResponse"/></message>
+  <message name="SaveIn"><part name="parameters" element="tns:SaveReport"/></message>
+  <message name="SaveOut"><part name="parameters" element="tns:SaveReportResponse"/></message>
+  <portType name="WeatherPort">
+    <operation name="GetForecast"><input message="tns:ForecastIn"/><output message="tns:ForecastOut"/></operation>
+    <operation name="SaveReport"><input message="tns:SaveIn"/><output message="tns:SaveOut"/></operation>
+  </portType>
+  <binding name="WeatherBinding" type="tns:WeatherPort">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="GetForecast"><soap:operation soapAction="urn:GetForecast"/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+    <operation name="SaveReport"><soap:operation soapAction="urn:SaveReport"/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+  </binding>
+  <service name="Weather"><port name="WeatherSoap" binding="tns:WeatherBinding"><soap:address location="http://weather.example/ws/weather"/></port></service>
+</definitions>
