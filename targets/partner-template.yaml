@@ -1,0 +1,57 @@
+# Copy this file, fill it in, then check it without sending anything:
+#
+#   crs-harness check --target targets/my-partner.yaml
+#
+# Never put a password or key in this file. Name the environment variable that
+# holds it instead. Use a test system: the harness refuses to run against one
+# marked production, and it makes and cancels real bookings.
+name: Example partner staging
+base_url: https://staging.partner.example/crs/v1
+environment: staging
+title: CRS certification report
+
+# Both start off, which limits the run to reading. Turn them on once the partner
+# agrees. allow_load covers simultaneous bookings and a short burst of requests.
+allow_writes: false
+allow_load: false
+
+timeout: 10
+max_requests_per_second: 5
+retry:
+  attempts: 4
+  base_delay: 0.5
+  max_delay: 20
+
+# Pick one kind of sign-in: oauth2, bearer, api_key or none.
+auth:
+  type: none
+# auth:
+#   type: oauth2
+#   token_url: /oauth/token        # a path, or a full address
+#   client_id_env: PARTNER_CLIENT_ID
+#   client_secret_env: PARTNER_CLIENT_SECRET
+#   send_as: body                  # or basic
+# auth:
+#   type: api_key
+#   header: X-API-Key
+#   key_env: PARTNER_API_KEY
+
+# A room that is safe to book.
+data:
+  property_id: PROPERTY-1
+  rate_id: RATE-1
+  room_type: standard
+  start_in_days: 60
+
+# Optional. Each one switches on a check that is otherwise "not tested".
+# second_partner:                  # another account, same settings as auth
+#   type: api_key
+#   key_env: OTHER_PARTNER_API_KEY
+# expired_token_env: PARTNER_EXPIRED_TOKEN
+# last_room:                       # a room type with only a few rooms
+#   property_id: PROPERTY-1
+#   rate_id: RATE-SUITE
+#   room_type: suite
+#   units: 1
+# rate_limit:
+#   burst: 100                     # enough requests at once to go over the limit

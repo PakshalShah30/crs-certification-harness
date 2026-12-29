@@ -1,0 +1,25 @@
+# Your own checks. Each step sends one request and says what should come back.
+#
+#   status   201, [200, 204] or 4xx          has       fields that must be there
+#   body     exact values, a.b.0.c reaches    missing   fields that must not be
+#            into lists and objects           headers   headers that must be there
+#   under_ms the longest it may take          save      keep a value for later steps
+#
+# {{name}} is a saved value. {{today+30}} is a date. {{random}} is 8 random characters.
+checks:
+  - name: The API is up
+    why: Replace this with something that matters to you.
+    steps:
+      - send: GET /health
+        expect: {status: 200, under_ms: 1000}
+
+#  - name: A new customer can be read back
+#    steps:
+#      - send: POST /customers
+#        body: {name: Ada Lovelace, email: "ada-{{random}}@example.com"}
+#        expect: {status: 201, has: [id], missing: [password]}
+#        save: {customer: id}
+#      - send: GET /customers/{{customer}}
+#        expect: {status: 200, body: {name: Ada Lovelace}}
+#    clean_up:
+#      - send: DELETE /customers/{{customer}}

@@ -1,0 +1,39 @@
+# Which API to test. Check this file without sending anything:
+#
+#   crs-harness check --target target.yaml
+#
+# Never put a password or key here. Name the environment variable that holds it.
+name: My API
+base_url: http://localhost:8000
+environment: staging           # the harness refuses to run against production
+spec: openapi.yaml             # a file, or an address such as http://localhost:8000/openapi.json
+
+title: API certification report
+prepared_by: ""                # your name, for the certificate
+checks: checks.yaml            # your own checks
+certificate: certificate.html  # your own certificate design
+
+# Both start off, which limits the run to reading.
+allow_writes: false
+allow_load: false
+max_requests_per_second: 10
+
+auth:
+  type: none                   # none, api_key, bearer or oauth2
+# auth: {type: api_key, header: X-API-Key, key_env: MY_API_KEY}
+# auth: {type: bearer, token_env: MY_API_TOKEN}
+# auth: {type: oauth2, token_url: /oauth/token, client_id_env: MY_CLIENT_ID, client_secret_env: MY_CLIENT_SECRET}
+
+# Values for parameters in addresses, such as /customers/{customer_id}
+params: {}
+#   customer_id: 1
+
+# A valid body for each endpoint that takes one. The harness breaks these on
+# purpose, one field at a time, to see whether the API refuses them.
+examples: {}
+#   POST /customers: {name: Ada Lovelace, email: ada@example.com}
+
+# Statuses your API uses but its OpenAPI file doesn't mention
+undocumented_ok: []            # for example [401, 429]
+
+# rate_limit: {burst: 100}     # enough requests at once to go over your limit

@@ -1,0 +1,22 @@
+# Failures you plant to find out whether your checks would notice them.
+#
+#   crs-harness run --target target.yaml --plant planted.yaml
+#
+# Your API is never changed. The harness alters the answer after it arrives. It
+# runs everything once as normal, then once more for each failure, to see which
+# checks notice. These runs aren't saved to history and never get a certificate.
+#
+#   on              "GET /customers/{id}", or "ANY /customers/*"
+#   when_status     only change answers with this status
+#   status          answer with a different status
+#   set, remove     change or remove fields; items.0.price and items.*.price both work
+#   body            replace the whole body
+#   headers, remove_headers, slower_by_ms
+failures:
+  - name: Health check says it is down
+    on: GET /health
+    status: 503
+#  - name: Prices become text
+#    on: GET /products
+#    when_status: 200
+#    set: {"items.*.price": "free"}

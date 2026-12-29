@@ -1,267 +1,173 @@
 # CRS Certification Harness
 
-**One command turns a hotel CRS partner-certification cycle into an audit-ready pass/fail report — fully offline.**
+Tests an API against its OpenAPI contract, keeps the evidence, and issues a certificate if it passes.
 
-## The problem
+It was built for hotel central reservation systems (CRS), and has extra checks for them: double-booked rooms, wrong currencies, one partner seeing another's guests. The rest works with any API that has an OpenAPI 3 file.
 
-Before a channel partner (an OTA, a booking engine, a GDS connection) goes
-live against a hotel Central Reservation System, it has to pass a
-*certification cycle*: someone runs a checklist of API calls against the
-partner's implementation and writes down what passed and what didn't. In a
-lot of the industry this is still:
+- [A failing report](reports/certification-report.html), for the bundled hotel API with nine deliberate defects
+- [The same API after fixes](reports/sample-after-fixes.html), with progress over five runs
+- [The certificate it earned](reports/sample-certificate.html)
 
-- a spreadsheet of test cases,
-- a person clicking through Postman by hand,
-- "it works on my side" as the final word on whether a defect is real,
-- and a sign-off document that gets typed up from memory after the fact.
+Download these to see them as pages.
 
-That doesn't scale, isn't reproducible, and produces no evidence trail. This
-repo replaces that with a harness that runs the same test suite the same way
-every time, against a contract (an OpenAPI spec), and emits a report file
-that says exactly what was tested, what passed, what failed, and why —
-generated from real test output, not written by hand.
+## Try it
 
-## Architecture
+You need Python 3.10 or later.
 
-Everything runs locally, offline, with no external services and no secrets.
+```bash
+pip install git+https://github.com/PakshalShah30/crs-certification-harness
+crs-harness run
+```
+
+This starts a small hotel API on your computer, tests it, and writes a report to `reports/`. It fails, as it should: 13 of 43 checks catch the nine defects. To see a pass, run `crs-harness run --defects none`.
+
+## Use your own API
+
+```bash
+crs-harness init my-api
+```
+
+This makes four files to edit:
+
+| File | What it's for |
+|---|---|
+| `target.yaml` | Where your API is, how to sign in, and what the harness may do |
+| `checks.yaml` | Your own checks |
+| `planted.yaml` | Failures to plant |
+| `certificate.html` | Your certificate design |
+
+Set `base_url` and `spec` in `target.yaml`. `spec` can be a file or an address, such as `http://localhost:8000/openapi.json`. Then:
+
+```bash
+cd my-api
+crs-harness check --target target.yaml    # reads the files, tests nothing
+crs-harness run --target target.yaml
+```
+
+For any API, the harness then:
+
+- calls every endpoint it can read, and compares each answer with the contract: status, required headers, and the type and format of every field
+- sends values that break the contract's own rules, and expects them to be refused
+- tries every endpoint with no credentials and with made-up ones
+- sends hostile text, and looks for crashes and leaked details
+- runs your own checks
+
+A hotel API that follows [`spec/crs-openapi.yaml`](spec/crs-openapi.yaml) gets 43 checks. Start from [`targets/partner-template.yaml`](targets/partner-template.yaml) for one of those.
+
+### Your own checks
+
+```yaml
+checks:
+  - name: A new customer can be read back
+    steps:
+      - send: POST /customers
+        body: {name: Ada Lovelace, email: "ada-{{random}}@example.com"}
+        expect: {status: 201, has: [id], missing: [password]}
+        save: {customer: id}
+      - send: GET /customers/{{customer}}
+        expect: {status: 200, body: {name: Ada Lovelace}, under_ms: 500}
+    clean_up:
+      - send: DELETE /customers/{{customer}}
+```
+
+### Staying safe
+
+- Runs start as reading only. `allow_writes` and `allow_load` are separate switches.
+- It refuses to run against a target marked production, or to send credentials without https.
+- Passwords and keys come from environment variables. They are hidden in reports.
+- A booking whose outcome is unknown is never sent twice. Other requests are retried.
+- Hotel test bookings are cancelled at the end, and any that won't cancel are listed. For other APIs, use `clean_up` in your checks. If your API accepts an invalid value it should have refused, that record stays behind.
+
+## Plant your own failures
+
+A check that never fails proves little. Describe a failure in `planted.yaml`:
+
+```yaml
+failures:
+  - name: Prices become text
+    on: GET /products
+    when_status: 200
+    set: {"items.*.price": "free"}
+```
+
+```bash
+crs-harness run --target target.yaml --plant planted.yaml
+```
+
+Your API isn't changed. The harness alters the answer after it arrives, one failure at a time, and tells you which checks noticed. If one is missed, you have found a gap in your checks.
+
+The bundled hotel API has nine defects of its own. Pick from them with `--defects 1,4,9`:
+
+| # | Defect | Caught by |
+|---|---|---|
+| 1 | Bookings that end before they start are accepted | Booking flow |
+| 2 | Updating an unknown booking returns 200, not 404 | Booking flow, contract |
+| 3 | Long guest names are silently cut short | Booking flow, data |
+| 4 | Simultaneous requests can both book the last room | Concurrency |
+| 5 | Every booking comes back in US dollars | Data |
+| 6 | Expired access tokens still work | Security |
+| 7 | Rate-limited answers don't say when to try again | Security, contract |
+| 8 | A quote mark in a booking number causes a crash that shows database details | Security, contract |
+| 9 | Partners can see and cancel each other's bookings | Security |
+
+## Design your own certificate
+
+Edit `certificate.html` however you like. Words in double curly brackets, such as `{{ system }}` and `{{ date }}`, are filled in for each run, and the file lists them all. To see a change without testing again:
+
+```bash
+crs-harness certificate --template certificate.html
+```
+
+For a PDF, open the certificate in a browser and print it.
+
+The template decides how a certificate looks, not whether it is given. There is no certificate if a check failed, if only some areas were run, or if the saved results were edited. The default design lists anything that wasn't tested, and yours can too with `not_tested`. The certificate number comes from the results, but it is not a digital signature.
+
+## Follow progress
+
+Every full run is saved to `history/runs.db`. Reports show the pass rate over time, what is newly broken and what was fixed.
+
+```bash
+crs-harness history
+crs-harness run --target target.yaml --label "Release 2.4" --fail-on-new
+```
+
+`--fail-on-new` is for automated builds: it fails only if something that used to pass is now broken. Exit codes are 0 for a pass, 1 for a failure, 2 for a mistake in your files, and 3 if the API couldn't be reached.
+
+## Postman
+
+The hotel booking flow is also a [Postman collection](collection/) you can hand to a partner. If [Newman](https://www.npmjs.com/package/newman) is installed (`npm install newman`), `crs-harness run` uses it for the bundled API. Other targets use the Python version of the same checks, because Newman doesn't retry on an unreliable network.
+
+## How it fits together
 
 ```mermaid
 flowchart LR
-    spec["spec/crs-openapi.yaml<br/>OpenAPI 3.0 contract"]
-    mock["mock_crs/app.py<br/>FastAPI system under test"]
-    coll["collection/crs-certification<br/>.postman_collection.json"]
-    runner["run_certification.sh<br/>scripts/run_certification.py"]
-    newman["Newman<br/>Postman CLI runner"]
-    pyfb["scripts/run_python_tests.py<br/>pytest fallback, no Node"]
-    signoff["scripts/generate_signoff.py"]
-    report["reports/certification-report.md<br/>and .html"]
-
-    spec -.->|describes| mock
-    spec -.->|describes| coll
-    runner -->|starts and health-checks| mock
-    runner -->|invokes| newman
-    newman -->|executes| coll
-    coll -->|HTTP requests| mock
-    newman -->|newman-report.json| signoff
-    signoff --> report
-    pyfb -.->|same assertions| mock
+    target["target.yaml"] --> run["crs-harness run"]
+    spec["OpenAPI file"] --> run
+    checks["checks.yaml"] --> run
+    run <-->|"sign in, retry, pace"| api["Your API"]
+    run --> evidence["Every request and answer"]
+    evidence --> report["Report"]
+    evidence --> history["History"]
+    report -->|"if it passed"| certificate["Certificate"]
 ```
 
-Two independent, equivalent test paths exist on purpose:
-
-1. **Newman path** (`run_certification.sh`) — runs the real Postman
-   collection with the real Postman CLI runner. This is what you'd actually
-   hand a partner: a `.postman_collection.json` they can also open in the
-   Postman GUI and inspect.
-2. **Python fallback path** (`scripts/run_python_tests.py`) — the same
-   business-rule assertions re-implemented as `pytest` tests using
-   `requests`, for environments where Node.js/Newman isn't available (e.g. a
-   minimal CI runner, or to prove the logic is correct independent of
-   Newman's JS sandbox).
-
-## Deliberate API quirks
-
-The bundled mock CRS (`mock_crs/app.py`) is not a perfect reference
-implementation — it has three defects modeled on real, reported CRS
-certification failures. The harness is designed to catch exactly these:
-
-| # | Quirk | Where | Caught by |
-|---|---|---|---|
-| **CRS-QUIRK-1** | `POST /reservations` accepts a booking whose `checkout` date is before (or equal to) `checkin`, instead of rejecting it with a 4xx. | `mock_crs/app.py::create_reservation` | Postman: *"POST /reservations - QUIRK: checkout before checkin should be rejected"* · pytest: `test_create_reservation_rejects_checkout_before_checkin` |
-| **CRS-QUIRK-2** | `PUT /reservations/{id}` returns **HTTP 200** with an `{"error": ...}` body when the reservation doesn't exist, instead of **HTTP 404**. This is one of the most common real-world certification failures — callers who only check `response.ok` never notice the update silently failed. | `mock_crs/app.py::update_reservation` | Postman: *"PUT /reservations/{id} - QUIRK: unknown id should return 404"* · pytest: `test_update_unknown_reservation_returns_404` |
-| **CRS-QUIRK-3** | `guest_name` values longer than 50 characters are **silently truncated** instead of being rejected (or preserved). The client believes the booking was created faithfully; the stored guest name is corrupted. | `mock_crs/app.py::create_reservation` (`GUEST_NAME_MAX_LEN`) | Postman: *"POST /reservations - QUIRK: guest_name over 50 chars must round-trip exactly"* · pytest: `test_create_reservation_guest_name_round_trips_when_long` |
-
-Two contrast cases are included deliberately so the report shows the harness
-isn't just failing everything: `/availability` **correctly** rejects
-`checkout <= checkin` with a 422, and `DELETE /reservations/{id}` **correctly**
-returns 404 for an unknown id. Only the specific quirky code paths fail.
-
-## Quick start (5 minutes)
-
-```bash
-git clone <this-repo>
-cd crs-certification-harness
-
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-# Option A: full path with Newman (needs Node.js)
-npm install newman newman-reporter-htmlextra
-./run_certification.sh
-
-# Option B: pure-Python fallback (no Node.js needed)
-python3 scripts/run_python_tests.py
-```
-
-`run_certification.sh` starts the mock API, waits for `/health`, resets its
-state, runs the Postman collection with Newman, stops the API, and writes
-`reports/certification-report.md` (+ `.html`). Its exit code mirrors
-Newman's — **non-zero is expected** against the bundled mock, because it has
-the three deliberate defects above. That non-zero exit *is the harness
-working correctly.*
-
-You can also run the mock API standalone and poke at it:
-
-```bash
-uvicorn mock_crs.app:app --reload --port 8000
-curl http://localhost:8000/health
-open http://localhost:8000/docs   # interactive Swagger UI (FastAPI autodocs)
-```
-
-## Real sample output
-
-### Newman run (`./run_certification.sh`)
-
-```
-❏ 5 - Reservations
-↳ POST /reservations - create valid reservation
-  POST http://localhost:8000/reservations [201 Created, 552B, 36ms]
-  ✓  Status code is 201
-  ✓  Response has all required reservation fields
-  ✓  Business rule: total_amount equals nightly_rate * nights
-  ✓  status is confirmed for a new reservation
-
-↳ POST /reservations - QUIRK: checkout before checkin should be rejected
-  POST http://localhost:8000/reservations [201 Created, 551B, 3ms]
-  1. QUIRK CHECK: server rejects checkout <= checkin with a 4xx status
-
-↳ PUT /reservations/{id} - QUIRK: unknown id should return 404
-  PUT http://localhost:8000/reservations/RES-DOES-NOT-EXIST [200 OK, 217B, 2ms]
-  3. QUIRK CHECK: unknown reservation returns 404, not 200-with-error-body
-
-┌─────────────────────────┬──────────────────┬─────────────────┐
-│                         │         executed │          failed │
-├─────────────────────────┼──────────────────┼─────────────────┤
-│              iterations │                1 │               0 │
-│                requests │               15 │               0 │
-│            test-scripts │               15 │               0 │
-│              assertions │               36 │               3 │
-└─────────────────────────┴──────────────────┴─────────────────┘
-
-  #  failure         detail
- 1.  AssertionError  QUIRK CHECK: server rejects checkout <= checkin with a 4xx status
-                     Expected a 4xx validation error for checkout before checkin, but the
-                     server accepted the booking. This is CRS-QUIRK-1 (see README).:
-                     expected 201 to be within 400..499
- 2.  AssertionError  QUIRK CHECK: guest_name is stored/returned without silent truncation
-                     Expected guest_name to round-trip exactly (length 74), but the server
-                     truncated it to length 50. This is CRS-QUIRK-3 (see README).
- 3.  AssertionError  QUIRK CHECK: unknown reservation returns 404, not 200-with-error-body
-                     Expected 404 for an update to a nonexistent reservation, but got 200.
-                     This is CRS-QUIRK-2 (see README): the server returns HTTP 200 with an
-                     {"error": ...} body instead of a proper 404.
-```
-
-The full, real, generated report from this exact run is committed at
-[`reports/certification-report.md`](reports/certification-report.md) (and
-[`reports/certification-report.html`](reports/certification-report.html)).
-Excerpt:
-
-```
-## Verdict: FAIL
-
-3 assertion failure(s) were observed, all attributable to documented defects
-in the system under test (see 'Known quirks caught' below). The
-certification harness is working as designed: it caught real, reproducible
-API defects. The system under test does NOT pass certification until these
-are fixed.
-
-## Summary
-
-| Metric | Value |
+| Folder | Contents |
 |---|---|
-| Requests executed | 15 |
-| Requests with a failure | 0 |
-| Assertions executed | 36 |
-| Assertions passed | 33 |
-| Assertions failed | 3 |
-| Pass rate | 91.7% |
-```
+| `crs_harness/` | The harness. Each area has a file in `suites/` |
+| `mock_crs/` | The bundled hotel API |
+| `spec/`, `collection/` | The hotel contract and Postman collection |
+| `starter/`, `templates/`, `targets/` | Files that `init` copies, and example targets |
+| `tests/` | Tests of the harness itself |
 
-### Python fallback run (`python3 scripts/run_python_tests.py`)
+To work on it: `pip install -r requirements.txt`, then `python -m pytest`. The tests check that every defect is caught on its own and that an API without defects passes.
 
-```
-tests/test_certification.py::test_health PASSED                          [  6%]
-tests/test_certification.py::test_list_properties PASSED                 [ 13%]
-tests/test_certification.py::test_list_rates PASSED                      [ 20%]
-tests/test_certification.py::test_list_rates_unknown_property_is_404 PASSED [ 26%]
-tests/test_certification.py::test_availability_valid_range PASSED        [ 33%]
-tests/test_certification.py::test_availability_checkout_before_checkin_is_rejected PASSED [ 40%]
-tests/test_certification.py::test_create_reservation_valid PASSED        [ 46%]
-tests/test_certification.py::test_create_then_get_round_trip PASSED      [ 53%]
-tests/test_certification.py::test_get_unknown_reservation_is_404 PASSED  [ 60%]
-tests/test_certification.py::test_update_reservation_valid PASSED        [ 66%]
-tests/test_certification.py::test_cancel_reservation_valid PASSED        [ 73%]
-tests/test_certification.py::test_cancel_unknown_reservation_correctly_returns_404 PASSED [ 80%]
-tests/test_certification.py::test_create_reservation_rejects_checkout_before_checkin XFAIL [ 86%]
-tests/test_certification.py::test_create_reservation_guest_name_round_trips_when_long XFAIL [ 93%]
-tests/test_certification.py::test_update_unknown_reservation_returns_404 XFAIL [100%]
+## Limits
 
-======================== 12 passed, 3 xfailed in 0.85s =========================
-```
-
-The three quirk tests are marked `xfail(strict=True)`: pytest treats an
-*expected* failure as a pass (exit code 0), but if a quirk is ever fixed in
-the mock and the test starts unexpectedly *passing*, `strict=True` turns
-that into a reported failure (XPASS) — a deliberate tripwire so a fixed
-defect doesn't go unnoticed.
-
-## Repo layout
-
-```
-mock_crs/                  FastAPI mock CRS (the system under test)
-spec/crs-openapi.yaml      OpenAPI 3.0 contract
-collection/                Postman v2.1 collection + local environment
-scripts/
-  run_certification.py     Newman-path runner (start API, run Newman, stop, sign off)
-  run_python_tests.py      Pure-Python fallback runner (pytest)
-  generate_signoff.py      Newman JSON -> reports/certification-report.md (+ html)
-  _build_collection.py     One-off generator used to author the Postman collection
-tests/                     pytest suite mirroring the Postman assertions
-reports/                   Committed real report from an actual run
-run_certification.sh       Thin CLI wrapper around scripts/run_certification.py
-.github/workflows/ci.yml   Runs the Python fallback path on every push/PR
-```
-
-## What's honestly left out (roadmap)
-
-This is a portfolio-scale project, not a production certification platform.
-Known gaps, in rough priority order if this were to grow:
-
-- **No persistence.** The mock API is in-memory only; a real harness would
-  need a way to certify against a partner's *actual* staging environment,
-  which means configurable base URLs, auth (API keys/OAuth), and retries for
-  flaky networks — none of which is needed for an offline demo but all of
-  which is needed for a real partner.
-- **No schema-diff against the OpenAPI spec at request time.** The spec and
-  the Postman assertions are both hand-authored to match; a more rigorous
-  harness would validate every response against the OpenAPI schema
-  automatically (e.g. via `schemathesis` or `dredd`) instead of relying on
-  hand-written `pm.test` field checks.
-- **Single-iteration, single-tenant.** No property-level or currency-level
-  fuzzing, no concurrency/race-condition tests (e.g. double-booking the same
-  room), no rate-limiting behavior.
-- **No historical trend tracking.** Each run produces one report; there's no
-  storage of past runs to show a partner's pass rate improving over time.
-- **HTML report styling is minimal.** `newman-reporter-htmlextra` produces a
-  much richer HTML report than `certification-report.html` — both are
-  generated and both are included, but they're not unified into one
-  branded artifact.
-- **No auth/security test category.** A real certification cycle usually
-  also checks things like rate limiting, auth token expiry, and injection
-  resistance; this harness is scoped to functional/business-rule
-  correctness only.
-
-## Requirements
-
-- Python 3.10+
-- Node.js + npm (only for the Newman path — `npm install newman
-  newman-reporter-htmlextra`; the Python fallback path needs neither)
+- It hasn't been run against a real partner's system yet, only the bundled hotel API and a small shop API in the tests.
+- The security checks are basic. They don't replace a penetration test.
+- It reads OpenAPI 3.0 and 3.1, and checks JSON bodies. It doesn't handle GraphQL, SOAP or file uploads, or sign-in that needs a person.
+- Separation between partners and double-booking are automatic for hotel APIs only. For others, write a check that uses `auth: other`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-
-## Author
-
-Pakshal Shah — [pakshalshah.com](https://pakshalshah.com)
+MIT. Made by [Pakshal Shah](https://pakshalshah.com).
