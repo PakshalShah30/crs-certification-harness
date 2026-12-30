@@ -92,8 +92,8 @@ class Operation:
 
 class Contract:
     kind = "rest"
-    def __init__(self, spec: str | Path | dict, undocumented_ok=()):
-        document = spec if isinstance(spec, dict) else self._read(spec)
+    def __init__(self, spec: str | Path | dict, undocumented_ok=(), session=None):
+        document = spec if isinstance(spec, dict) else self._read(spec, session)
         self.undocumented_ok = {str(code) for code in undocumented_ok}
         try:
             validate_spec(document)
@@ -116,10 +116,10 @@ class Contract:
         self.extra_fields: dict[str, set[str]] = {}
 
     @staticmethod
-    def _read(source: str | Path) -> dict:
+    def _read(source: str | Path, session=None) -> dict:
         try:
             if str(source).startswith("http"):
-                response = requests.get(str(source), timeout=20)
+                response = (session or requests).get(str(source), timeout=20)
                 response.raise_for_status()
                 text = response.text
             else:

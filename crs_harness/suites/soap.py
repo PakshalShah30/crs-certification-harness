@@ -68,7 +68,7 @@ def run_calls(run: Run) -> None:
     for op in run.contract.operations:
         with run.check(ENDPOINTS, f"{op.name} answers") as c:
             need(run, op)
-            r = call(run, op, values_for(run, op), auth=None if op.public else "main")
+            r = call(run, op, values_for(run, op), auth=run.client.stranger if op.public else "main")
             c.expect(answered(r), f"expected an answer, but {why_not(r)}")
 
 
@@ -111,8 +111,8 @@ def run_security(run: Run) -> None:
         turned_away(c, None, "no credentials")
     if target.auth.type != "wsse":
         with run.check(SECURITY, "Made-up credentials are refused", owasp="API2") as c:
-            key = target.auth.type == "api_key"
-            turned_away(c, {target.auth.header if key else "Authorization": "not-a-real-key" if key else "Bearer not.a.real.token"}, "made-up credentials")
+            hardening.need_secret(run)
+            turned_away(c, run.client.main.made_up(), "made-up credentials")
 
     with run.check(SECURITY, "XML can't be used to reach other files", "A definition at the top of a message can make a careless reader open private files. SOAP forbids them.", "API8") as c:
         if not ready:
@@ -145,6 +145,7 @@ def run_security(run: Run) -> None:
                 c.expect(r.status and (r.status < 500 or contract.refused(r)), f"{text!r} as {n} in {op.name}: got {r.status or r.error}")
                 c.expect(not LEAKS.search(r.response_body), f"{text!r} as {n} in {op.name}: the answer gives away internal details")
 
+    hardening.signatures(run, probe and (lambda auth: call(run, *probe, auth=auth)))
     read = (lambda auth="main", headers=None, **extra: call(run, *probe, auth=auth, headers=headers, **extra)) if probe else None
     slowed_down(run, read)
     hardening.shared(run, read)

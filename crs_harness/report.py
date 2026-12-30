@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .certificate import fingerprint
 from .history import Changes, PastRun
+from .signin import SIGNED
 from .run import CATEGORIES, Check, Run
 
 WORDS = {"pass": "Passed", "fail": "Failed", "error": "Failed", "skip": "Not tested"}
@@ -29,10 +30,16 @@ def pretty(body: str) -> str:
 def as_curl(exchange) -> str:
     parts = ["curl", "-i", "-X", exchange.method, shlex.quote(exchange.url)]
     names = {k.lower() for k in exchange.request_headers}
-    if "authorization" in names:
+    if exchange.sign_in in SIGNED:
+        parts.append('-H "$SIGNATURE_HEADERS"')  # each request needs its own, so these can't be copied
+    elif exchange.sign_in == "basic":
+        parts.append('-u "$USERNAME:$PASSWORD"')
+    elif "authorization" in names:
         parts.append('-H "Authorization: Bearer $TOKEN"')
     elif "x-api-key" in names:
         parts.append('-H "X-API-Key: $API_KEY"')
+    elif "cookie" in names:
+        parts.append('-H "Cookie: $COOKIE"')
     if exchange.request_args:
         parts.append(exchange.request_args)
     elif exchange.request_body:

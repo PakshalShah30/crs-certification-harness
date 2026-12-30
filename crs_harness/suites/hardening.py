@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import requests
 
 from ..run import SECURITY, Run, Skip
+from ..signin import SIGNED
 
 STRANGER = "https://not-your-site.example"
 WEAK_KEYS = ["secret", "password", "changeme", "key", "jwt", "jwt-secret", "your-256-bit-secret", "supersecret", "secretkey", "test", "123456", "admin"]
@@ -49,6 +50,33 @@ def ok(r) -> bool:
 
 def refused(r) -> bool:
     return bool(r.status) and 400 <= r.status < 500
+
+
+def need_secret(run: Run) -> None:
+    if run.target.auth.type == "certificate":
+        raise Skip("this needs a second certificate that the owner hasn't registered; ask them to try one")
+
+
+def not_let_in(run: Run, r) -> bool:
+    """401 is right for a missing or wrong key. Gateways that check signatures and certificates often answer 403."""
+    kind = run.target.auth.type
+    if kind == "certificate":
+        return r.status in (400, 401, 403) or r.error in ("SSLError", "ConnectionError")
+    return r.status == 401 or (kind in SIGNED and r.status == 403)
+
+
+def signatures(run: Run, read) -> None:
+    """`read(auth)` sends one request that only reads."""
+    if run.target.auth.type not in SIGNED or not read:
+        return
+    main = run.client.main
+
+    def refused_here(r) -> bool:
+        return not_let_in(run, r) or (run.contract.kind != "rest" and run.contract.refused(r))
+
+    with run.check(SECURITY, "Signatures can't be reused", "Someone who sees one signed request must not be able to use its signature for another, or send it again later.", "API2") as c:
+        c.expect(refused_here(r := read(main.misused(elsewhere="/another/address"))), f"a signature made for another address was accepted: {r.summary}")
+        c.expect(refused_here(r := read(main.misused(late=24 * 3600))), f"a request signed a day ago was accepted: {r.summary}")
 
 
 # -- for every kind of API ----------------------------------------------------
@@ -127,7 +155,7 @@ def pack(value) -> str:
 
 
 def forged_tokens(run: Run, read) -> None:
-    token = run.client.main.headers().get("Authorization", "").removeprefix("Bearer ")
+    token = run.client.main.current_token
     parts = token.split(".")
     header, claims = (unpack(parts[0]), unpack(parts[1])) if len(parts) == 3 else (None, None)
     if not isinstance(header, dict) or not isinstance(claims, dict):
@@ -141,7 +169,7 @@ def forged_tokens(run: Run, read) -> None:
         }
         for label, forged in forgeries.items():
             run.client.secrets.add(forged)
-            r = read(auth={"Authorization": f"Bearer {forged}"})
+            r = read(auth=run.client.main.with_token(forged))
             c.expect(r.status in (401, 403) or r.operation and run.contract.refused(r), f"a token {label} was accepted: {r.summary}")
         digest = {"HS256": hashlib.sha256, "HS384": hashlib.sha384, "HS512": hashlib.sha512}.get(header.get("alg"))
         if digest:
@@ -159,7 +187,10 @@ def connection(run: Run) -> None:
     with run.check(SECURITY, "The connection is secure", "Old encryption can be broken, and unencrypted requests can be read on the way.", "API8") as c:
         address = urlparse(run.client.base_url)
         host, port = address.hostname, address.port or 443
-        with socket.create_connection((host, port), timeout=run.target.timeout) as raw, ssl.create_default_context().wrap_socket(raw, server_hostname=host) as safe:
+        trust = ssl.create_default_context(cafile=None if run.client.verify is True else run.client.verify)
+        if run.target.auth.client_cert:
+            trust.load_cert_chain(run.target.auth.client_cert, run.target.auth.client_key or None)
+        with socket.create_connection((host, port), timeout=run.target.timeout) as raw, trust.wrap_socket(raw, server_hostname=host) as safe:
             ends = datetime.fromtimestamp(ssl.cert_time_to_seconds(safe.getpeercert()["notAfter"]), timezone.utc)
         days = (ends - datetime.now(timezone.utc)).days
         c.expect(days >= 14, f"the security certificate runs out in {days} days")

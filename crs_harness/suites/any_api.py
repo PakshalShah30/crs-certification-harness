@@ -15,7 +15,7 @@ def run_reading(run: Run) -> None:
             path, query, unknown = run.address(op)
             if unknown:
                 raise Skip(f"set params.{unknown[0]} in the target file to test this")
-            r = run.client.send("GET", path, params=query, auth=None if op.public else "main")
+            r = run.client.send("GET", path, params=query, auth=run.client.stranger if op.public else "main")
             c.expect(r.status and 200 <= r.status < 300, f"expected a 2xx, but {r.summary}")
 
 

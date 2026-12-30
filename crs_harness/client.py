@@ -7,6 +7,7 @@ import random
 import shlex
 import threading
 import time
+from http.cookiejar import DefaultCookiePolicy
 from dataclasses import dataclass, field
 
 import requests
@@ -14,7 +15,7 @@ from urllib3.exceptions import NewConnectionError
 
 from . import xmltools
 from .config import Target
-from .signin import RENEWABLE, Credentials
+from .signin import Credentials, Session
 
 TEMPORARY = {429, 502, 503, 504}
 READABLE = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded", "graphql", "yaml")
@@ -43,6 +44,7 @@ class Exchange:
     request_args: str = ""  # curl options for a body that isn't plain JSON
     sha256: str = ""  # of the bytes that came back
     size: int = 0
+    sign_in: str = ""  # the kind used
 
     @property
     def content_type(self) -> str:
@@ -74,9 +76,10 @@ class Client:
         self.target = target
         self.base_url = target.base_url.rstrip("/")
         self.secrets: set[str] = set()
-        self.main = Credentials(target.auth, self.base_url, target.timeout, self.secrets)
+        self.verify = str(target.find(target.ca_file)) if target.ca_file else True
+        self.main = Credentials(target.auth, self.base_url, target.timeout, self.secrets, self.verify)
         self.other = (
-            Credentials(target.second_partner, self.base_url, target.timeout, self.secrets)
+            Credentials(target.second_partner, self.base_url, target.timeout, self.secrets, self.verify)
             if target.second_partner
             else None
         )
@@ -86,11 +89,16 @@ class Client:
         self._pace_lock = threading.Lock()
         self._next_slot = 0.0
 
+    @property
+    def stranger(self):
+        """For what anyone may use. A service that asks for certificates still needs one."""
+        return "main" if self.target.auth.type == "certificate" else None
+
     # -- sending ----------------------------------------------------------
 
     def send(self, method: str, path: str, *, json_body=None, params=None, auth="main", headers=None, retry=True, pace=True,
              form=None, files=None, raw=None, operation="") -> Exchange:  # fmt: skip
-        """Send a request. `auth` is "main", "other", None, or a dict of headers.
+        """Send a request. `auth` is "main", "other", None, or credentials of its own.
 
         The body is one of `json_body`, `form` (alone, or with `files` for an
         upload) or `raw`. A file is (name, bytes, content type).
@@ -99,7 +107,7 @@ class Client:
         if files is not None:
             # Text fields go in the same way, so that an upload without its file is still an upload.
             parts = [(k, (None, str(v))) for k, v in (form or {}).items()] + list(files)
-        credentials = {"main": self.main, "other": self.other}.get(auth) if isinstance(auth, str) else None
+        credentials = {"main": self.main, "other": self.other}.get(auth) if isinstance(auth, str) else auth
         own_headers = headers or {}
         attempts = self.target.retry.attempts if retry else 1
         renewed = False
@@ -107,16 +115,22 @@ class Client:
         attempt = 0
         while True:
             attempt += 1
-            headers = {"Accept": "application/json", "User-Agent": "crs-certification-harness"}
-            headers |= credentials.headers() if credentials else (auth if isinstance(auth, dict) else {})
-            headers |= own_headers
+            headers = {"Accept": "application/json", "User-Agent": "crs-certification-harness"} | own_headers
+
+            def finish(prepared, headers=headers):
+                if credentials:
+                    before = dict(prepared.headers)
+                    credentials.apply(prepared, own_headers)
+                    headers |= {k: v for k, v in prepared.headers.items() if before.get(k) != v}
+                return prepared
+
             if pace:
                 self._wait_for_slot()
             response, error = None, None
             try:
-                response = self._session().request(
+                response = self._session(credentials).request(
                     method, self.base_url + path, json=json_body, params=params, headers=headers,
-                    data=raw if raw is not None else None if parts else form, files=parts,
+                    data=raw if raw is not None else None if parts else form, files=parts, auth=finish,
                     timeout=self.target.timeout, allow_redirects=False,
                 )  # fmt: skip
             except requests.RequestException as problem:
@@ -124,8 +138,8 @@ class Client:
 
             # A token can be revoked early. Sign in again once before giving up.
             if response is not None and response.status_code == 401 and credentials and not renewed:
-                if credentials.auth.type in RENEWABLE:
-                    credentials.forget(headers.get("Authorization", ""))
+                if credentials.renewable:
+                    credentials.forget(" ".join(map(str, headers.values())))
                     renewed = True
                     continue
             if attempt < attempts and self._worth_retrying(method, response, error):
@@ -135,6 +149,7 @@ class Client:
 
         exchange = self._record(method, path, headers, json_body, response, error)
         exchange.operation = operation
+        exchange.sign_in = credentials.auth.type if credentials else ""
         if json_body is None:
             exchange.request_body, exchange.request_args = self._describe(form, files, raw, headers)
         exchange.elapsed_ms = round((time.monotonic() - started) * 1000)
@@ -179,10 +194,16 @@ class Client:
             self._next_slot = slot + 1 / self.target.max_requests_per_second
         time.sleep(max(0.0, slot - now))
 
-    def _session(self) -> requests.Session:
-        if not hasattr(self._local, "session"):
-            self._local.session = requests.Session()
-        return self._local.session
+    def _session(self, credentials) -> requests.Session:
+        """One per certificate, so a request without one never borrows a connection that has it."""
+        certificate = credentials.certificate if credentials else None
+        sessions = self._local.__dict__.setdefault("sessions", {})
+        if certificate not in sessions:
+            session = sessions[certificate] = Session()
+            session.cert, session.verify = certificate, self.verify
+            # A cookie picked up on the way would sign in requests that are meant to be from a stranger.
+            session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return sessions[certificate]
 
     # -- recording --------------------------------------------------------
 
@@ -192,7 +213,7 @@ class Client:
         return text
 
     def hide_headers(self, headers) -> dict:
-        private = PRIVATE_HEADERS | {self.target.auth.header.lower()}
+        private = PRIVATE_HEADERS.union(*(c.private_headers for c in (self.main, self.other) if c))
         return {k: HIDDEN if k.lower() in private else self.hide(str(v)) for k, v in dict(headers).items()}
 
     def _describe(self, form, files, raw, headers) -> tuple[str, str]:

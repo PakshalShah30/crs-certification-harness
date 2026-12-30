@@ -195,3 +195,17 @@ def test_passwords_never_reach_the_report(certify):
         text = page.read_text()
         for secret in ("correct horse battery", "weather-pass", os.environ["ADA"], os.environ["BO"]):
             assert secret not in text, page
+
+
+@pytest.mark.parametrize("name, variable", [("books", "BOOK_KEY"), ("weather", "WEATHER_PASS")])
+def test_a_wrong_key_stops_early_for_every_kind_of_api(tmp_path, monkeypatch, capsys, name, variable):
+    monkeypatch.chdir(tmp_path)
+    for each, value in {"BOOK_KEY": "book-key", "WEATHER_USER": "ada", "WEATHER_PASS": "weather-pass", variable: "wrong"}.items():
+        monkeypatch.setenv(each, value)
+    app, health, target, checks = SAMPLES[name]
+    Path("checks.yaml").write_text(checks)
+    with serve(app, health, FLAWS="open-schema") as address:
+        Path("target.yaml").write_text(target.format(address=address, samples=HERE / "samples"))
+        assert main(["run", "--target", "target.yaml"]) == 3
+    assert "Couldn't sign in" in capsys.readouterr().err
+    assert not Path("reports").exists()

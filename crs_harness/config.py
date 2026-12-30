@@ -7,6 +7,7 @@ missing variable stop the run before the first request is sent.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from urllib.parse import urlparse
@@ -22,6 +23,14 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 class ConfigError(Exception):
     """The profile can't be used. The message says what to change."""
+
+
+# What a signature can cover
+SIGNABLE = ("key", "method", "path", "query", "path_and_query", "timestamp", "nonce", "body", "body_hash", "signature")
+CHOICES = {
+    "login_as": ("json", "form"), "keep": ("token", "cookie"), "secret_is": ("text", "base64"), "algorithm": ("sha256", "sha512"),
+    "encoding": ("hex", "base64"), "timestamp": ("seconds", "milliseconds", "iso"),
+}  # fmt: skip
 
 
 @dataclass
@@ -43,6 +52,31 @@ class Auth:
     device_url: str = ""
     redirect_url: str = "http://localhost:8765/callback"
     account: str = ""  # any name, to keep two people's sign-ins apart
+    # With any type
+    headers_env: dict = field(default_factory=dict)  # more headers to send, and the variables that hold them
+    client_cert: str = ""  # a PEM file, for services that ask who is connecting
+    client_key: str = ""  # its key, if that is a separate file
+    # api_key
+    query: str = ""  # send the key in the address, under this name, and not in a header
+    # login, and anything else that ends in a token
+    login_url: str = ""
+    login_as: str = "json"  # json | form
+    login_body: dict = field(default_factory=lambda: {"username": "{{username}}", "password": "{{password}}"})
+    token_path: str = ""  # where the token is in the answer, such as data.token
+    keep: str = "token"  # token | cookie
+    token_header: str = "Authorization"
+    token_prefix: str = "Bearer"
+    # signed and aws
+    secret_env: str = ""
+    secret_is: str = "text"  # text | base64
+    message: str = ""  # what gets signed, such as "{{method}}\n{{path}}\n{{timestamp}}\n{{body}}"
+    sign_headers: dict = field(default_factory=dict)  # the headers that carry the signature
+    algorithm: str = "sha256"  # sha256 | sha512
+    encoding: str = "hex"  # hex | base64
+    timestamp: str = "seconds"  # seconds | milliseconds | iso
+    region: str = ""
+    service: str = "execute-api"
+    session_token_env: str = ""
 
     NEEDS = {
         "none": [],
@@ -53,6 +87,10 @@ class Auth:
         "wsse": ["username_env", "password_env"],
         "browser": ["authorize_url", "token_url", "client_id_env"],
         "device": ["device_url", "token_url", "client_id_env"],
+        "login": ["login_url", "username_env", "password_env"],
+        "signed": ["key_env", "secret_env", "message", "sign_headers"],
+        "aws": ["key_env", "secret_env", "region"],
+        "certificate": ["client_cert"],
     }
 
     def problems(self, label: str) -> list[str]:
@@ -67,7 +105,30 @@ class Auth:
             found.append(f"environment variable {self.client_secret_env} is not set ({label}.client_secret_env)")
         if self.send_as not in ("body", "basic"):
             found.append(f"{label}.send_as must be body or basic")
-        for key in ("token_url", "authorize_url", "device_url"):
+        for name in [*self.headers_env.values(), self.session_token_env]:
+            if name and not os.environ.get(str(name)):
+                found.append(f"environment variable {name} is not set ({label})")
+        if self.type == "none" and (self.headers_env or self.client_cert):
+            found.append(f"{label}.type is none, but it has {'headers_env' if self.headers_env else 'client_cert'}. Use api_key or certificate")
+        for key, allowed in CHOICES.items():
+            if getattr(self, key) not in allowed:
+                found.append(f"{label}.{key} must be {' or '.join(allowed)}")
+        if self.type == "signed":
+            used = " ".join(map(str, self.sign_headers.values()))
+            if "{{signature}}" not in used:
+                found.append(f"{label}.sign_headers must have a header that holds {{{{signature}}}}")
+            for word in re.findall(r"\{\{\s*(.*?)\s*\}\}", self.message + used):
+                if word not in SIGNABLE:
+                    found.append(f"{label} doesn't know {{{{{word}}}}}. It can use: {', '.join(SIGNABLE)}")
+        for key in ("client_cert", "client_key"):
+            path = getattr(self, key)
+            if path and not Path(path).is_file():
+                found.append(f"{label}.{key} file not found: {path}")
+            elif path and "ENCRYPTED" in Path(path).read_text(encoding="utf-8", errors="ignore"):
+                found.append(f"{label}.{key} is locked with a password, which isn't supported. Use an unlocked copy, and delete it afterwards")
+            elif path and "-----BEGIN" not in Path(path).read_text(encoding="utf-8", errors="ignore"):
+                found.append(f"{label}.{key} must be a PEM file. A .pfx or .p12 file has to be converted first")
+        for key in ("token_url", "authorize_url", "device_url", "login_url"):
             url = urlparse(getattr(self, key))
             if url.scheme and url.scheme != "https" and url.hostname not in LOCAL_HOSTS:
                 found.append(f"{label}.{key} must use https")
@@ -144,6 +205,7 @@ class Target:
     shared: list = field(default_factory=list)  # records every account may see, such as /categories
     accepted: dict = field(default_factory=dict)  # checks you accept the result of, and why
     upload_limit_mb: float | None = None
+    ca_file: str = ""  # a PEM file, if a private authority issued the system's certificate
     health_path: str = "/health"
     checks: str = ""  # a file with your own checks
     certificate: str = ""  # your own certificate template
@@ -197,7 +259,7 @@ class Target:
                 found.append("base_url must use https, because credentials are sent with every request")
         if self.environment.lower() in ("production", "prod", "live"):
             found.append("this harness creates and cancels bookings, so it won't run against production")
-        for label, source in (("spec", self.spec_source), ("checks", self.checks), ("certificate", self.certificate)):
+        for label, source in (("spec", self.spec_source), ("checks", self.checks), ("certificate", self.certificate), ("ca_file", self.ca_file)):
             if source and str(source) != "introspection" and not str(source).startswith("http") and not self.find(str(source)).is_file():
                 found.append(f"{label} file not found: {self.find(str(source))}")
         if self.kind not in ("", "rest", "graphql", "soap"):
@@ -244,6 +306,9 @@ def load_target(path: str | Path) -> Target:
     for name, cls in SECTIONS.items():
         if raw.get(name) is not None:
             raw[name] = _build(cls, raw[name], name)
+            for key in ("client_cert", "client_key") if cls is Auth else ():
+                if getattr(raw[name], key):
+                    setattr(raw[name], key, str(path.resolve().parent / Path(getattr(raw[name], key)).expanduser()))
         else:
             raw.pop(name, None)
     if "folder" in raw:

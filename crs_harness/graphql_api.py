@@ -19,9 +19,9 @@ DEPTH = 3
 BUILT_IN = {"String": str, "ID": (str, int), "Boolean": bool, "Int": int, "Float": (int, float)}
 
 
-def introspect(address: str, headers: dict, timeout: float) -> dict:
+def introspect(address: str, session, timeout: float) -> dict:
     try:
-        response = requests.post(address, json={"query": get_introspection_query(descriptions=False)}, headers=headers, timeout=timeout, allow_redirects=False)
+        response = session.post(address, json={"query": get_introspection_query(descriptions=False)}, timeout=timeout, allow_redirects=False)
         body = response.json()
     except (requests.RequestException, ValueError) as error:
         raise ContractError(f"couldn't read the schema from {address}: {type(error).__name__}") from None
@@ -30,12 +30,12 @@ def introspect(address: str, headers: dict, timeout: float) -> dict:
     return body["data"]
 
 
-def load_schema(source, address: str, headers: dict, timeout: float) -> GraphQLSchema:
+def load_schema(source, address: str, session, timeout: float) -> GraphQLSchema:
     try:
         if source == "introspection":
-            return build_client_schema(introspect(address, headers, timeout))
+            return build_client_schema(introspect(address, session, timeout))
         if str(source).startswith("http"):
-            text = requests.get(str(source), timeout=timeout).text
+            text = session.get(str(source), timeout=timeout).text
         else:
             text = Path(source).read_text(encoding="utf-8")
         if text.lstrip().startswith("{"):
@@ -86,8 +86,8 @@ def selection(kind, depth: int = DEPTH) -> str:
 class GraphQLContract:
     kind, is_crs = "graphql", False
 
-    def __init__(self, source, endpoint: str, *, address="", headers=None, timeout=20.0, public=(), schema=None):
-        self.schema = schema or load_schema(source, address, headers or {}, timeout)
+    def __init__(self, source, endpoint: str, *, address="", session=None, timeout=20.0, public=(), schema=None):
+        self.schema = schema or load_schema(source, address, session or requests, timeout)
         self.endpoint, self.public = endpoint, set(public)
         roots = (("query", self.schema.query_type), ("mutation", self.schema.mutation_type))
         self.operations = [Operation(r, n, f, f"{r} {n}" in self.public) for r, t in roots if t for n, f in t.fields.items()]

@@ -28,9 +28,9 @@ from .history import History
 from .mock_server import DEMO, mock_server
 from .planted import load_planted
 from .run import CATEGORIES, CONCURRENCY, CONTRACT, DATA, ENDPOINTS, FUNCTIONAL, SECURITY, YOURS, Run, slug
-from .signin import PERSONAL, Credentials, SignInError
+from .signin import PERSONAL, SIGNED, Credentials, SignInError
 from .soap_api import SoapContract
-from .suites import any_api, booking_flow, concurrency, contract, data, graphql, postman, security, soap, your_checks
+from .suites import access, any_api, booking_flow, concurrency, contract, data, graphql, postman, security, soap, your_checks
 
 PASSED, FAILED, BAD_SETUP, UNREACHABLE = 0, 1, 2, 3
 STARTER_FILES = {
@@ -48,6 +48,8 @@ def choose_engine(wanted: str, target) -> str:
         # Newman doesn't retry, so real networks get the Python version.
         steady = target.mock and not target.mock.flaky_every
         return "newman" if steady and postman.find_newman() else "python"
+    if wanted == "newman" and (target.auth.type in SIGNED or target.auth.query or target.auth.client_cert):
+        raise ConfigError("Newman can't use this kind of sign-in here. Leave out --engine newman")
     if wanted == "newman" and not postman.find_newman():
         raise ConfigError("Newman isn't installed. Run `npm install newman`, or use --engine python")
     return wanted
@@ -60,19 +62,23 @@ def read_contract(target):
     if not kind:
         wsdl = name.endswith(".wsdl") or str(source).lower().endswith("?wsdl")
         kind = "soap" if wsdl else "graphql" if name.endswith((".graphql", ".graphqls", ".gql")) or source == "introspection" else "rest"
+    credentials = Credentials(target.auth, target.base_url, target.timeout, set(), str(target.find(target.ca_file)) if target.ca_file else True)
+    session = credentials.session(credentials.verify)
+    remote = str(source).startswith(("http://", "https://"))
     if kind == "rest":
-        contract = Contract(source, target.undocumented_ok)
+        try:
+            contract = Contract(source, target.undocumented_ok)
+        except ContractError:
+            if not remote or target.auth.type == "none" and not target.ca_file:
+                raise
+            contract = Contract(source, target.undocumented_ok, session)  # some keep even the contract behind the sign-in
         if target.auth.type != "none" and contract.assume_private(target.public, target.health_path):
             print("The contract doesn't say what needs signing in, so everything is expected to. List exceptions under public.")
         return contract
-    headers = {}
-    ours = source == "introspection" or str(source).startswith(target.base_url)
-    if ours and target.auth.type not in ("none", "wsse"):
-        headers = Credentials(target.auth, target.base_url, target.timeout, set()).headers()
     if kind == "graphql":
         endpoint = target.endpoint or "/graphql"
-        return GraphQLContract(source, endpoint, address=target.base_url.rstrip("/") + endpoint, headers=headers, timeout=target.timeout, public=target.public)
-    return SoapContract(source, port=target.port, endpoint=target.endpoint, headers=headers, timeout=target.timeout, reads=target.reads, public=target.public)
+        return GraphQLContract(source, endpoint, address=target.base_url.rstrip("/") + endpoint, session=session, timeout=target.timeout, public=target.public)
+    return SoapContract(source, port=target.port, endpoint=target.endpoint, session=session, timeout=target.timeout, reads=target.reads, public=target.public)
 
 
 def prepare(args):
@@ -151,14 +157,21 @@ def command_run(args) -> int:
         # Newman talks to the API by itself, so its answers can't be altered.
         run.engine = "python" if planted or not spec.is_crs else choose_engine(args.engine, target)
         print(f"Certifying {target.name} at {address}")
-        first = run.client.send("GET", target.health_path, auth=None)
+        # A service that asks for certificates won't talk to us at all without one.
+        first = run.client.send("GET", target.health_path, auth="main" if target.auth.client_cert else None)
         if first.status is None:
             print(f"\nCouldn't reach it: {first.error}", file=sys.stderr)
+            if first.error == "SSLError" or target.auth.client_cert:
+                print("Check your connection, then ca_file, and client_cert if the service asks for a certificate.", file=sys.stderr)
             return UNREACHABLE
         try:
             run.client.main.headers()
+            refused = "" if target.mock else access.problem(run)
         except SignInError as error:
-            print(f"\nCouldn't sign in: {error}", file=sys.stderr)
+            refused = str(error)
+        if refused:
+            print(f"\nCouldn't sign in. {refused[0].upper() + refused[1:]}", file=sys.stderr)
+            print("Nothing was tested, so this says nothing about the API itself.", file=sys.stderr)
             return UNREACHABLE
         certify(run, areas)
         for failure in planted:
@@ -265,7 +278,7 @@ def person(args) -> Credentials:
         raise ConfigError(f"{'second_partner' if args.second else 'auth'} in {args.target} doesn't need a person. Only the types browser and device do")
     if problems := target.problems():
         raise ConfigError(f"{args.target} can't be used yet:\n  - " + "\n  - ".join(problems))
-    return Credentials(auth, target.base_url, target.timeout, set())
+    return Credentials(auth, target.base_url, target.timeout, set(), str(target.find(target.ca_file)) if target.ca_file else True)
 
 
 def command_login(args) -> int:

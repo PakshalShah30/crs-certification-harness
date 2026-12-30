@@ -113,7 +113,36 @@ The harness works out which kind of API you have from `spec`.
 
 Examples of each are in `target.yaml` and `checks.yaml`. For SOAP, list the operations that only read under `reads`; the others need `allow_writes`.
 
-## Sign-in that needs a person
+## Sign-in methods
+
+Set one under `auth` in `target.yaml`. The file has an example of each.
+
+| How your API signs you in | `type` | Notes |
+|---|---|---|
+| No sign-in | `none` | |
+| API key in a header | `api_key` | Set `header` to its name |
+| API key in the address, such as `?api_key=...` | `api_key` | Set `query` to its name |
+| Two or more headers, such as a key and a partner ID | Any | List the others under `headers_env` |
+| Username and password (Basic) | `basic` | |
+| A token you already have (Bearer) | `bearer` | |
+| OAuth 2, between two systems | `oauth2` | Renews itself |
+| A login endpoint that returns a token or cookie | `login` | Renews itself |
+| A sign-in page in the browser | `browser` | A person signs in once |
+| A code entered on another device | `device` | A person signs in once |
+| Signed requests (HMAC) | `signed` | You describe what gets signed |
+| Amazon Web Services | `aws` | Signature Version 4 |
+| A certificate that shows who you are (mutual TLS) | `certificate` | Or add `client_cert` to any other type |
+| SOAP username and password | `wsse` | WS-Security, plain or digest |
+
+**Not supported:** OAuth 1, Digest, NTLM, Kerberos, SAML, signed SOAP messages, signatures made with a private key instead of a shared secret, certificates in `.pfx` files or locked with a password, and anything that asks for a CAPTCHA or a text-message code every time.
+
+If your API uses one of these but you can get a token or key another way, give it that with `bearer` or `api_key`. It works until the token runs out.
+
+Not sure which you have? Look for "Authentication" in the API's documentation, or ask its developers, "How do I sign in to the test system?"
+
+**If the sign-in doesn't work,** the run stops and says so. It writes no report, because failures caused by a wrong key say nothing about the API.
+
+### Sign-in that needs a person
 
 If your API's sign-in opens a web page, set `type: browser`. If it gives you a code to enter on another device, set `type: device`. Then sign in once:
 
@@ -128,7 +157,7 @@ Later runs renew the sign-in without you, for as long as the service allows. It'
 | OWASP risk | What is checked |
 |---|---|
 | API1 Seeing someone else's records | A second account tries to read, list, change and delete the first one's records |
-| API2 Weak sign-in | No credentials, made-up ones, and altered, expired, unsigned and easily forged tokens |
+| API2 Weak sign-in | No credentials, made-up ones, altered, expired, unsigned and easily forged tokens, and reused signatures |
 | API3 Fields you shouldn't see or set | Choosing your own ID or role, and passwords in answers |
 | API4 No limits on use | Rate limits, page sizes, upload sizes and oversized queries |
 | API5 Functions meant for others | Endpoints you list under `admin_only` |
@@ -227,7 +256,8 @@ To work on it: `pip install -r requirements.txt`, then `python -m pytest`. The t
 
 - It hasn't been run against a real partner's system yet, only against samples made for its tests.
 - The security checks find well-known mistakes. They don't replace a penetration test, where a person tries to break in.
-- It can't get past CAPTCHAs, text-message codes on every sign-in, or fingerprint prompts without a person.
+- Some kinds of sign-in aren't supported. They're listed under [Sign-in methods](#sign-in-methods).
+- The newer sign-ins (`login`, `signed`, `aws` and `certificate`) were tested against samples only. `aws` gave the same signatures as Amazon's own library.
 - Uploads aren't tested with viruses, and it can't tell whether your API scans for them.
 - GraphQL subscriptions, and SOAP security beyond a username and password (such as signed messages), aren't supported.
 - "One account can't see another's records" is automatic for REST. For GraphQL and SOAP, write a check that uses `auth: other`.
