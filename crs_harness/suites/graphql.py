@@ -38,7 +38,7 @@ def run_reading(run: Run) -> None:
     for op in run.contract.operations:
         if op.reads:
             with run.check(ENDPOINTS, f"{op.name} answers") as c:
-                r = ask(run, op, variables_for(run, op), auth=None if op.public else "main")
+                r = ask(run, op, variables_for(run, op), auth=run.client.stranger if op.public else "main")
                 c.expect(answered(r), f"expected data and no errors, but {why_not(r)}")
 
 
@@ -93,8 +93,8 @@ def run_security(run: Run) -> None:
     with run.check(SECURITY, "Every operation needs credentials", "List the ones meant for everyone under `public`.", "API2") as c:
         turned_away(c, None, "no credentials")
     with run.check(SECURITY, "Made-up credentials are refused", owasp="API2") as c:
-        key = target.auth.type == "api_key"
-        turned_away(c, {target.auth.header if key else "Authorization": "not-a-real-key" if key else "Bearer not.a.real.token"}, "made-up credentials")
+        hardening.need_secret(run)
+        turned_away(c, run.client.main.made_up(), "made-up credentials")
 
     if signed_in:
         with run.check(SECURITY, "Strangers can't see the schema", "It's a map of everything the API can do.", "API8") as c:
@@ -131,6 +131,7 @@ def run_security(run: Run) -> None:
             r = ask(run, op, {}, document=f"query Check {{ {op.field_name} {{ {' { '.join(chain)} {{ __typename }} {'} ' * (len(chain) - 1)} }} }}")
             c.expect(contract.refused(r), f"a query {len(chain)} levels deep was answered")
 
+    hardening.signatures(run, probe and (lambda auth: ask(run, *probe, auth=auth)))
     read = (lambda auth="main", headers=None, **extra: ask(run, *probe, auth=auth, headers=headers, **extra)) if probe else None
     slowed_down(run, read)
     hardening.shared(run, read)

@@ -36,10 +36,9 @@ class Operation:
 class SoapContract:
     kind, is_crs = "soap", False
 
-    def __init__(self, source, *, port="", endpoint="", headers=None, timeout=20.0, reads=(), public=()):
-        self.source, self.settings = source, dict(port=port, endpoint=endpoint, headers=headers, timeout=timeout, reads=reads, public=public)
-        session = requests.Session()
-        session.headers.update(headers or {})
+    def __init__(self, source, *, port="", endpoint="", session=None, timeout=20.0, reads=(), public=()):
+        self.source, self.settings = source, dict(port=port, endpoint=endpoint, session=session, timeout=timeout, reads=reads, public=public)
+        session = session or requests.Session()
         transport = zeep.Transport(session=session, timeout=timeout, operation_timeout=timeout)
         try:
             self.client = zeep.Client(str(source), transport=transport)

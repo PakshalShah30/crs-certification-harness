@@ -23,13 +23,45 @@ max_requests_per_second: 10
 auth:
   type: none                   # or one of these:
 # auth: {type: api_key, header: X-API-Key, key_env: MY_API_KEY}
+# auth: {type: api_key, query: api_key, key_env: MY_API_KEY}                 (in the address: ?api_key=...)
 # auth: {type: bearer, token_env: MY_API_TOKEN}
 # auth: {type: oauth2, token_url: /oauth/token, client_id_env: MY_CLIENT_ID, client_secret_env: MY_CLIENT_SECRET}
 # auth: {type: basic, username_env: MY_USERNAME, password_env: MY_PASSWORD}
 # auth: {type: wsse, username_env: MY_USERNAME, password_env: MY_PASSWORD}      (SOAP)
+#
+# A login endpoint that takes a name and password:
+# auth: {type: login, login_url: /login, username_env: MY_USERNAME, password_env: MY_PASSWORD}
+#   login_body: {email: "{{username}}", password: "{{password}}"}   if it uses other names
+#   token_path: data.token                                          if the token isn't found by itself
+#   keep: cookie                                                    if it answers with a cookie
+#
+# Signed requests. Copy the recipe for message from your API's documentation:
+# auth:
+#   type: signed
+#   key_env: MY_KEY
+#   secret_env: MY_SECRET
+#   message: "{{method}}\n{{path}}\n{{timestamp}}\n{{body}}"       # also query, path_and_query, body_hash, nonce, key
+#   sign_headers: {X-Key: "{{key}}", X-Timestamp: "{{timestamp}}", X-Signature: "{{signature}}"}
+#   encoding: hex              # or base64
+#   timestamp: seconds         # or milliseconds, or iso
+#   algorithm: sha256          # or sha512
+#
+# Amazon Web Services:
+# auth: {type: aws, key_env: MY_KEY_ID, secret_env: MY_SECRET, region: us-east-1, service: execute-api}
+#
+# A certificate that shows who you are (mutual TLS):
+# auth: {type: certificate, client_cert: us.pem, client_key: us.key}
+#
+# With any type above, you can add:
+#   headers_env: {X-Partner-Id: MY_PARTNER_ID}      more headers, and the variables that hold them
+#   client_cert: us.pem                             a certificate as well as a key
+#
 # These two need a person once: crs-harness login --target target.yaml
 # auth: {type: browser, authorize_url: /authorize, token_url: /token, client_id_env: MY_CLIENT_ID, scope: offline_access}
 # auth: {type: device, device_url: /device, token_url: /token, client_id_env: MY_CLIENT_ID, scope: offline_access}
+
+# If the test system's own certificate comes from a private authority
+# ca_file: company-ca.pem
 
 # A second account, to check that it can't see the first one's records
 # second_partner: {type: api_key, header: X-API-Key, key_env: MY_OTHER_KEY}

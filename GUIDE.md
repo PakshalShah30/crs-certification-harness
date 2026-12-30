@@ -79,7 +79,7 @@ spec: openapi.yaml
 auth: {type: api_key, header: X-API-Key, key_env: MY_API_KEY}
 ```
 
-Replace the `auth:` lines that are already there. If you sign in another way, the file has an example of each.
+Replace the `auth:` lines that are already there. If you sign in another way, the file has an example of each, and the README lists [what is supported](README.md#sign-in-methods).
 
 **3. Give it your key.** Don't write it in the file. Type this instead, with your own key:
 
@@ -126,7 +126,7 @@ source ~/crs-harness/bin/activate
 | `command not found: crs-harness` | Paste the line under **Next time** |
 | `environment variable ... is not set` | Do step 3 of Part 2 again. It's forgotten when you close the terminal |
 | `Couldn't reach it` | Check `base_url`, and whether you need your company's VPN |
-| Everything fails with 401 | The key is wrong or has expired |
+| `Couldn't sign in` | The key is wrong or has expired, or it's another kind of sign-in. The API itself wasn't tested |
 | `add a valid body under examples` | Ask a developer for a sample request, and add it in `target.yaml` |
 
 ## Words you'll meet

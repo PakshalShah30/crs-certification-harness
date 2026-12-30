@@ -53,7 +53,7 @@ def run(run: Run) -> None:
             # The body is deliberately empty, so a missing check can't make a booking.
             body = {} if op.request_schema else None
             r = send(op.method, path, params=query, json_body=body, auth=auth)
-            c.expect(r.status == 401, f"{op.name} with {description}: expected 401, got {r.status or r.error}")
+            c.expect(hardening.not_let_in(run, r), f"{op.name} with {description}: expected 401, got {r.status or r.error}")
 
     with run.check(SECURITY, "Every endpoint needs credentials", "The list comes from the contract, so new endpoints are covered too.", "API2") as c:
         need_auth()
@@ -61,19 +61,18 @@ def run(run: Run) -> None:
 
     with run.check(SECURITY, "Made-up credentials are refused", owasp="API2") as c:
         need_auth()
-        header = target.auth.header if target.auth.type == "api_key" else "Authorization"
-        fake = "not-a-real-key" if target.auth.type == "api_key" else "Bearer not.a.real.token"
-        try_everything(c, {header: fake}, "made-up credentials")
+        hardening.need_secret(run)
+        try_everything(c, client.main.made_up(), "made-up credentials")
 
     with run.check(SECURITY, "An altered token is refused", "Changing one character must break the token's signature.", "API2") as c:
         need_probe()
-        if target.auth.type not in ("oauth2", "bearer"):
+        token = client.main.current_token
+        if not token:
             raise Skip("this target doesn't use tokens")
-        token = client.main.headers()["Authorization"].removeprefix("Bearer ")
-        spot = len(token) - 10
+        spot = max(0, len(token) - 10)
         altered = token[:spot] + ("A" if token[spot] != "A" else "B") + token[spot + 1 :]
         client.secrets.add(altered)
-        r = send("GET", probe[0], params=probe[1], auth={"Authorization": f"Bearer {altered}"})
+        r = send("GET", probe[0], params=probe[1], auth=client.main.with_token(altered))
         c.expect(r.status == 401, f"expected 401, but {r.summary}")
 
     with run.check(SECURITY, "An expired token is refused", "Otherwise a leaked token works for ever.", "API2") as c:
@@ -84,7 +83,7 @@ def run(run: Run) -> None:
         if not token:
             raise Skip("no expired token was supplied (expired_token_env)")
         client.secrets.add(token)
-        r = send("GET", probe[0], params=probe[1], auth={"Authorization": f"Bearer {token}"})
+        r = send("GET", probe[0], params=probe[1], auth=client.main.with_token(token))
         c.expect(r.status == 401, f"expected 401, but {r.summary}")
 
     if run.contract.is_crs:
@@ -126,6 +125,7 @@ def run(run: Run) -> None:
     everything = [run.address(op) for op in run.contract.operations if op.method == "GET"]
     simple = probe or min(((a[0], a[1]) for a in everything if not a[2]), key=lambda a: len(a[1]), default=None)
     slowed_down(run, (lambda auth="main", headers=None, **extra: send("GET", simple[0], params=simple[1], auth=auth, headers=headers, **extra)) if simple else None)
+    hardening.signatures(run, probe and (lambda auth: send("GET", probe[0], params=probe[1], auth=auth)))
     hardening.rest(run)
     hardening.shared(run, (lambda auth="main", headers=None: send("GET", probe[0], params=probe[1], auth=auth, headers=headers)) if probe else None)
     hardening.secrets_in_answers(run)
